@@ -2,7 +2,7 @@
  * Cloudflare Access (Zero Trust) — validação do JWT no Worker (plano A do
  * login com Google, mesmo padrão da barbearia).
  *
- * A aplicação Access do estúdio ainda NÃO existe: será criada depois do
+ * A aplicação Access da lavanderia ainda NÃO existe: será criada depois do
  * deploy do staging (time facin, destinos /api/owner/* + /painel*, Google
  * + One-time PIN, instant auth off). Até lá o wrangler.toml traz
  * CF_ACCESS_AUD="PREENCHER_APOS_ACCESS" e o Access fica desligado: o

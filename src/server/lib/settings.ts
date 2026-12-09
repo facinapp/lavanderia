@@ -1,12 +1,11 @@
 /**
- * Configurações do estúdio — uma linha por tenant na tabela `configuracoes`.
+ * Configurações da lavanderia — uma linha por tenant na tabela `configuracoes`.
  *
  * Horários: JSON por dia da semana (0 = domingo):
  *   { "0": { "aberto": false, "inicio": "07:00", "fim": "21:00" }, ... }
- * Sem linha no banco, valem os padrões: seg–sex 07:00–21:00, sábado
- * 08:00–13:00, domingo fechado, antecedência mínima 60 min, intervalo
- * entre aulas 30 min. A /agendar e a disponibilidade leem daqui — nunca
- * de horário fixo no código.
+ * Janelas de coleta/entrega: manhã, tarde ou faixa de horário.
+ * Sem linha no banco, valem os padrões: seg–sáb 08:00–18:00, domingo
+ * fechado, antecedência mínima 60 min.
  */
 import { get, query, run } from "../db.ts";
 import { isValidTimeBR } from "../../shared/format.ts";
@@ -21,6 +20,13 @@ export type Horarios = Record<string, DiaHorario>;
 
 export type SinalTipo = "nenhum" | "fixo" | "percentual";
 
+export interface JanelaColeta {
+  id: string;
+  label: string;
+  inicio: string;
+  fim: string;
+}
+
 export interface Settings {
   nome: string;
   whatsapp: string;
@@ -28,18 +34,15 @@ export interface Settings {
   antecedencia_minima_min: number;
   intervalo_min: number;
   horarios: Horarios;
-  /** Janelas de lembrete em minutos antes do horário (padrão: 1 dia e 2h). */
+  /** Janelas de lembrete em minutos antes da coleta (padrão: 1 dia e 2h). */
   lembrete_janelas: number[];
-  /** Dias sem visita para entrar na lista "Hora de voltar" (padrão 30). */
+  /** Dias sem pedido para entrar na lista "Hora de voltar" (padrão 30). */
   retorno_dias: number;
   /** Sinal via Pix: nenhum | fixo (R$) | percentual do total. */
   sinal_tipo: SinalTipo;
   sinal_valor: number;
-  /** Assinatura do estúdio (mínimo): nome, preço mensal e aulas inclusas. */
-  assinatura_nome: string;
-  assinatura_preco: number;
-  assinatura_aulas_mes: number;
-  assinatura_ativo: boolean;
+  /** Janelas de coleta e entrega (manhã, tarde ou faixa). */
+  janelas_coleta: JanelaColeta[];
 }
 
 export const DIAS_SEMANA = [
@@ -47,12 +50,18 @@ export const DIAS_SEMANA = [
   "Quinta-feira", "Sexta-feira", "Sábado",
 ];
 
+export function defaultJanelasColeta(): JanelaColeta[] {
+  return [
+    { id: "manha", label: "Manhã", inicio: "08:00", fim: "12:00" },
+    { id: "tarde", label: "Tarde", inicio: "13:00", fim: "18:00" },
+  ];
+}
+
 export function defaultHorarios(): Horarios {
   const horarios: Horarios = {};
   for (let d = 0; d <= 6; d++) {
-    if (d === 0) horarios["0"] = { aberto: false, inicio: "07:00", fim: "21:00" };
-    else if (d === 6) horarios["6"] = { aberto: true, inicio: "08:00", fim: "13:00" };
-    else horarios[String(d)] = { aberto: true, inicio: "07:00", fim: "21:00" };
+    if (d === 0) horarios["0"] = { aberto: false, inicio: "08:00", fim: "18:00" };
+    else horarios[String(d)] = { aberto: true, inicio: "08:00", fim: "18:00" };
   }
   return horarios;
 }
@@ -69,10 +78,7 @@ export function defaultSettings(): Settings {
     retorno_dias: 30,
     sinal_tipo: "nenhum",
     sinal_valor: 0,
-    assinatura_nome: "",
-    assinatura_preco: 0,
-    assinatura_aulas_mes: 0,
-    assinatura_ativo: false,
+    janelas_coleta: defaultJanelasColeta(),
   };
 }
 
@@ -107,18 +113,33 @@ export function parseHorarios(value: unknown): Horarios | null {
   return out;
 }
 
+export function parseJanelasColeta(value: unknown): JanelaColeta[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 6) return null;
+  const out: JanelaColeta[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return null;
+    const id = String((item as Record<string, unknown>).id ?? "").trim();
+    const label = String((item as Record<string, unknown>).label ?? "").trim();
+    const inicio = String((item as Record<string, unknown>).inicio ?? "");
+    const fim = String((item as Record<string, unknown>).fim ?? "");
+    if (!id || !label || !isValidTimeBR(inicio) || !isValidTimeBR(fim) || inicio >= fim) return null;
+    out.push({ id: id.slice(0, 32), label: label.slice(0, 40), inicio, fim });
+  }
+  return out;
+}
+
 export async function getSettings(tenant: string): Promise<Settings> {
   const row = await get<{
     nome: string; whatsapp: string; endereco: string;
     antecedencia_minima_min: number; intervalo_min: number; horarios: string;
     lembrete_janelas: string; retorno_dias: number; sinal_tipo: string;
-    sinal_valor: number; assinatura_nome: string; assinatura_preco: number;
-    assinatura_aulas_mes: number; assinatura_ativo: number;
-  }>("SELECT nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, assinatura_nome, assinatura_preco, assinatura_aulas_mes, assinatura_ativo FROM configuracoes WHERE tenant_id = ?", [tenant])
+    sinal_valor: number; janelas_coleta: string;
+  }>("SELECT nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, janelas_coleta FROM configuracoes WHERE tenant_id = ?", [tenant])
     .catch(() => null);
   if (!row) return defaultSettings();
   const parsed = parseHorarios(safeJson(row.horarios));
   const janelas = parseLembreteJanelas(safeJson(row.lembrete_janelas));
+  const janelasColeta = parseJanelasColeta(safeJson(row.janelas_coleta));
   const base = defaultSettings();
   return {
     nome: row.nome ?? "",
@@ -131,10 +152,7 @@ export async function getSettings(tenant: string): Promise<Settings> {
     retorno_dias: Number.isFinite(row.retorno_dias) && row.retorno_dias > 0 ? row.retorno_dias : base.retorno_dias,
     sinal_tipo: parseSinalTipo(row.sinal_tipo) ?? base.sinal_tipo,
     sinal_valor: Number.isFinite(row.sinal_valor) && row.sinal_valor >= 0 ? row.sinal_valor : 0,
-    assinatura_nome: row.assinatura_nome ?? "",
-    assinatura_preco: Number.isFinite(row.assinatura_preco) && row.assinatura_preco >= 0 ? row.assinatura_preco : 0,
-    assinatura_aulas_mes: Number.isFinite(row.assinatura_aulas_mes) && row.assinatura_aulas_mes >= 0 ? row.assinatura_aulas_mes : 0,
-    assinatura_ativo: Number(row.assinatura_ativo) === 1,
+    janelas_coleta: janelasColeta ?? base.janelas_coleta,
   };
 }
 
@@ -148,22 +166,20 @@ function safeJson(text: string): unknown {
 
 export async function saveSettings(tenant: string, settings: Settings): Promise<void> {
   await run(
-    `INSERT INTO configuracoes (tenant_id, nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, assinatura_nome, assinatura_preco, assinatura_aulas_mes, assinatura_ativo, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    `INSERT INTO configuracoes (tenant_id, nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, janelas_coleta, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
      ON CONFLICT(tenant_id) DO UPDATE SET
        nome = excluded.nome, whatsapp = excluded.whatsapp, endereco = excluded.endereco,
        antecedencia_minima_min = excluded.antecedencia_minima_min,
        intervalo_min = excluded.intervalo_min, horarios = excluded.horarios,
        lembrete_janelas = excluded.lembrete_janelas, retorno_dias = excluded.retorno_dias,
        sinal_tipo = excluded.sinal_tipo, sinal_valor = excluded.sinal_valor,
-       assinatura_nome = excluded.assinatura_nome, assinatura_preco = excluded.assinatura_preco,
-       assinatura_aulas_mes = excluded.assinatura_aulas_mes, assinatura_ativo = excluded.assinatura_ativo,
+       janelas_coleta = excluded.janelas_coleta,
        updated_at = datetime('now')`,
     [tenant, settings.nome, settings.whatsapp, settings.endereco,
      settings.antecedencia_minima_min, settings.intervalo_min, JSON.stringify(settings.horarios),
      JSON.stringify(settings.lembrete_janelas), settings.retorno_dias, settings.sinal_tipo,
-     settings.sinal_valor, settings.assinatura_nome, settings.assinatura_preco,
-     settings.assinatura_aulas_mes, settings.assinatura_ativo ? 1 : 0],
+     settings.sinal_valor, JSON.stringify(settings.janelas_coleta)],
   );
 }
 
@@ -173,24 +189,28 @@ export function weekdayOf(dateISO: string): number {
   return new Date(y, m - 1, d, 12).getDay();
 }
 
-/** Horário de funcionamento de um dia, ou null quando o estúdio fecha nesse dia. */
+/** Horário de funcionamento de um dia, ou null quando a lavanderia fecha nesse dia. */
 export function horarioDoDia(settings: Settings, dateISO: string): DiaHorario | null {
   const dia = settings.horarios[String(weekdayOf(dateISO))];
   if (!dia || !dia.aberto) return null;
   return dia;
 }
 
-/** Dias da semana (0-6) em que o professor está de folga fixa. */
-export async function folgasDoProfessor(tenant: string, professorId: number): Promise<number[]> {
-  const rows = await query<{ dia_semana: number }>(
-    "SELECT dia_semana FROM folgas_professor WHERE tenant_id = ? AND professor_id = ?",
-    [tenant, professorId],
-  );
-  return rows.map((r) => r.dia_semana);
+export function janelaById(settings: Settings, id: string): JanelaColeta | null {
+  return settings.janelas_coleta.find((j) => j.id === id) ?? null;
 }
 
-/** O professor está de folga fixa neste dia? */
-export async function isFolga(tenant: string, professorId: number, dateISO: string): Promise<boolean> {
-  const folgas = await folgasDoProfessor(tenant, professorId);
-  return folgas.includes(weekdayOf(dateISO));
+export async function listTaxasBairro(tenant: string): Promise<Array<{ id: number; bairro: string; taxa: number }>> {
+  return query<{ id: number; bairro: string; taxa: number }>(
+    "SELECT id, bairro, taxa FROM taxas_bairro WHERE tenant_id = ? ORDER BY bairro",
+    [tenant],
+  );
+}
+
+export async function taxaDoBairro(tenant: string, bairro: string): Promise<number> {
+  const row = await get<{ taxa: number }>(
+    "SELECT taxa FROM taxas_bairro WHERE tenant_id = ? AND lower(bairro) = lower(?)",
+    [tenant, bairro.trim()],
+  );
+  return row?.taxa ?? 0;
 }

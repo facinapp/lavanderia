@@ -86,8 +86,8 @@ export async function setupOwnerPin(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!isValidPin(pin)) return { ok: false, error: "PIN inválido. Use de 4 a 8 dígitos." };
   const existing = await getOwnerAuth(tenant);
-  if (existing?.pin_hash) return { ok: false, error: "PIN já criado para este estúdio." };
-  if (envPin(c)) return { ok: false, error: "PIN já criado para este estúdio." };
+  if (existing?.pin_hash) return { ok: false, error: "PIN já criado para esta lavanderia." };
+  if (envPin(c)) return { ok: false, error: "PIN já criado para esta lavanderia." };
   const secret = crypto.randomUUID() + crypto.randomUUID();
   await run(
     `INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)
@@ -111,7 +111,7 @@ export async function loginOwnerPin(
     return { ok: true, token: await signOwnerToken(secret, tenant, 24 * 60 * 60) };
   }
   const row = await getOwnerAuth(tenant);
-  if (!row || !row.pin_hash) return { ok: false, error: "Nenhum PIN criado para este estúdio." };
+  if (!row || !row.pin_hash) return { ok: false, error: "Nenhum PIN criado para esta lavanderia." };
   if (!(await verifyPin(pin, row.pin_hash))) {
     return { ok: false, error: "PIN incorreto." };
   }

@@ -1,1 +1,23 @@
-{"dependencies":{"hono":"^4.6.0","preact":"^10.25.0","tailwindcss":"^4.2.2"},"devDependencies":{"@preact/preset-vite":"^2.9.0","@tailwindcss/vite":"^4.2.2","typescript":"^5.7.0","vite":"^6.0.0","wrangler":"^4.0.0"},"name":"@facinapp/estudio","private":true,"scripts":{"build":"vite build","dev":"vite","test":"node --experimental-strip-types --test 'src/**/*.test.ts'"},"type":"module","version":"1.0.0"}
+{
+  "name": "@facinapp/lavanderia",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "test": "node --experimental-strip-types --test 'src/**/*.test.ts'"
+  },
+  "dependencies": {
+    "hono": "^4.6.0",
+    "preact": "^10.25.0",
+    "tailwindcss": "^4.2.2"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.9.0",
+    "@tailwindcss/vite": "^4.2.2",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0",
+    "wrangler": "^4.0.0"
+  }
+}

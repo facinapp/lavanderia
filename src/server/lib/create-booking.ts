@@ -1,33 +1,38 @@
 /**
- * Criação de agendamento — a regra de negócio central do estúdio.
+ * Criação de pedido de coleta — a regra de negócio central da lavanderia.
  *
- * Valida: nome, telefone com DDD, aula, professor, data e hora, termo de
- * responsabilidade aceito. Resolve o aluno pelo telefone (cria quando não
- * existe). Verifica capacidade da aula: turma cheia -> lista de espera.
- * Resolve o pagamento da aula, nesta ordem: crédito de pacote válido ->
- * assinatura ativa com aulas no mês -> avulso (preço da aula). Sinal via
- * Pix conforme as configurações (sem FACIN_PIX_CHAVE, o agendamento segue
- * com sinal_status=isento).
+ * Valida: nome, telefone com DDD, itens (serviço + quantidade), endereço,
+ * bairro, data e janela de coleta. Resolve o cliente pelo telefone (cria
+ * quando não existe). Calcula total por peça e por kg; plano mensal debita
+ * o peso do saldo. Sinal via Pix conforme as configurações (sem
+ * FACIN_PIX_CHAVE, o pedido segue com sinal_status=isento).
  */
 import { get, query, run } from "../db.ts";
-import { digitsOnly, isValidDateBR, isValidTimeBR, isValidPhoneBR, minutesToTime } from "../../shared/format.ts";
+import { digitsOnly, isValidDateBR, isValidPhoneBR } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
-import { getSettings, horarioDoDia, isFolga, type Settings } from "./settings.ts";
-import { vagasOcupadas } from "./bookings.ts";
-import { calcularSinal, mesDe } from "./retencao.ts";
+import { getSettings, horarioDoDia, janelaById, taxaDoBairro, type Settings } from "./settings.ts";
+import { calcularTotais } from "./bookings.ts";
+import { calcularSinal } from "./retencao.ts";
 import { buildPixPayload } from "./pix.ts";
+
+export interface PedidoItemInput {
+  servicoId: number;
+  quantidade: number;
+}
 
 export interface CreateBookingInput {
   tenant: string;
   nome: string;
   telefone: string;
   email?: string;
-  aulaId: number;
-  professorId: number;
-  data: string;
-  hora: string;
+  endereco: string;
+  bairro: string;
+  dataColeta: string;
+  janelaColeta: string;
+  janelaEntrega?: string;
+  dataEntrega?: string;
+  itens: PedidoItemInput[];
   observacoes?: string;
-  termoAceito: boolean;
   origem?: string;
 }
 
@@ -36,70 +41,40 @@ export interface CreateBookingResult {
   error?: string;
   bookingId?: number;
   identifier?: string;
-  alunoId?: number;
-  listaEspera?: boolean;
+  clienteId?: number;
   creditoOrigem?: string;
   total?: number;
+  pesoKg?: number;
+  saldoDebitadoKg?: number;
+  taxaBairro?: number;
   sinalValor?: number;
   sinalPix?: string;
   pixPayload?: string;
 }
 
-interface AulaRow {
+interface ServicoRow {
   id: number;
   name: string;
-  duration: number;
   price: number;
-  capacidade: number;
+  cobranca: string;
+  ativo: number;
 }
 
-interface ProfessorRow {
-  id: number;
-  name: string;
-  comissao_percent: number;
-}
-
-export function isPastDateTime(dateISO: string, timeHHMM: string, now: Date): boolean {
+export function isPastDate(dateISO: string, now: Date): boolean {
   const [y, m, d] = dateISO.split("-").map(Number);
-  const [hh, mm] = timeHHMM.split(":").map(Number);
-  const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
-  return slot.getTime() < now.getTime();
+  const day = new Date(y, m - 1, d, 23, 59, 59, 999);
+  return day.getTime() < now.getTime();
 }
 
-/** Quantas aulas o aluno já usou da assinatura neste mês. */
-async function assinaturaUsoNoMes(tenant: string, alunoId: number, mes: string): Promise<number> {
-  const row = await get<{ count: number }>(
-    `SELECT COUNT(*) as count FROM agendamentos
-     WHERE tenant_id = ? AND aluno_id = ? AND credito_origem = 'assinatura'
-       AND status IN ('agendado', 'confirmado', 'concluido') AND substr(scheduled_date, 1, 7) = ?`,
-    [tenant, alunoId, mes],
-  );
-  return row?.count ?? 0;
-}
-
-/** Pacote válido do aluno com créditos (o mais antigo primeiro). */
-async function pacoteComCredito(tenant: string, alunoId: number, hojeISO: string): Promise<{ id: number; creditos_restantes: number } | null> {
-  const rows = await query<{ id: number; creditos_restantes: number }>(
-    `SELECT id, creditos_restantes FROM pacotes_alunos
-     WHERE tenant_id = ? AND aluno_id = ? AND creditos_restantes > 0 AND valido_ate >= ?
+/** Plano válido do cliente com saldo em kg (o mais antigo primeiro). */
+async function planoComSaldo(tenant: string, clienteId: number, hojeISO: string): Promise<{ id: number; saldo_kg: number } | null> {
+  const rows = await query<{ id: number; saldo_kg: number }>(
+    `SELECT id, saldo_kg FROM planos_clientes
+     WHERE tenant_id = ? AND cliente_id = ? AND saldo_kg > 0 AND valido_ate >= ?
      ORDER BY comprado_em ASC, id ASC LIMIT 1`,
-    [tenant, alunoId, hojeISO],
+    [tenant, clienteId, hojeISO],
   );
   return rows[0] ?? null;
-}
-
-/** Assinatura ativa do aluno com aulas restantes no mês. */
-async function assinaturaComAulas(tenant: string, alunoId: number, mes: string): Promise<{ id: number; aulas_mes: number } | null> {
-  const rows = await query<{ id: number; aulas_mes: number }>(
-    `SELECT id, aulas_mes FROM assinaturas
-     WHERE tenant_id = ? AND aluno_id = ? AND ativa = 1 ORDER BY inicio DESC LIMIT 1`,
-    [tenant, alunoId],
-  );
-  const assinatura = rows[0];
-  if (!assinatura) return null;
-  if (assinatura.aulas_mes === 0) return assinatura;
-  const usados = await assinaturaUsoNoMes(tenant, alunoId, mes);
-  return usados < assinatura.aulas_mes ? assinatura : null;
 }
 
 export async function createBooking(
@@ -110,86 +85,86 @@ export async function createBooking(
   const tenant = input.tenant;
   const nome = (input.nome ?? "").trim();
   const telefone = digitsOnly(input.telefone ?? "");
+  const endereco = (input.endereco ?? "").trim();
+  const bairro = (input.bairro ?? "").trim();
   if (nome.length < 2) return { ok: false, error: "Informe o nome completo." };
   if (!isValidPhoneBR(telefone)) return { ok: false, error: "Informe o telefone com DDD." };
-  if (!input.termoAceito) return { ok: false, error: "É preciso aceitar o termo de responsabilidade." };
-  if (!Number.isInteger(input.aulaId) || input.aulaId <= 0) return { ok: false, error: "Escolha a aula." };
-  if (!Number.isInteger(input.professorId) || input.professorId <= 0) return { ok: false, error: "Escolha o professor." };
-  if (!isValidDateBR(input.data)) return { ok: false, error: "Data inválida." };
-  if (!isValidTimeBR(input.hora)) return { ok: false, error: "Hora inválida." };
-
-  const aula = await get<AulaRow>(
-    "SELECT id, name, duration, price, capacidade FROM aulas WHERE id = ? AND tenant_id = ?",
-    [input.aulaId, tenant],
-  );
-  if (!aula) return { ok: false, error: "Aula não encontrada." };
-  const professor = await get<ProfessorRow>(
-    "SELECT id, name, comissao_percent FROM professores WHERE id = ? AND tenant_id = ?",
-    [input.professorId, tenant],
-  );
-  if (!professor) return { ok: false, error: "Professor não encontrado." };
+  if (endereco.length < 5) return { ok: false, error: "Informe o endereço completo." };
+  if (bairro.length < 2) return { ok: false, error: "Informe o bairro." };
+  if (!isValidDateBR(input.dataColeta)) return { ok: false, error: "Data de coleta inválida." };
+  if (!Array.isArray(input.itens) || input.itens.length === 0) {
+    return { ok: false, error: "Escolha ao menos um serviço." };
+  }
 
   const settings: Settings = await getSettings(tenant);
-  const dia = horarioDoDia(settings, input.data);
-  if (!dia) return { ok: false, error: "O estúdio não abre neste dia." };
-  if (input.hora < dia.inicio || input.hora >= dia.fim) {
-    return { ok: false, error: `Horário fora do funcionamento (${dia.inicio} às ${dia.fim}).` };
-  }
-  const fimHora = minutesToTime(
-    Number(input.hora.slice(0, 2)) * 60 + Number(input.hora.slice(3, 5)) + aula.duration,
-  );
-  if (fimHora > dia.fim) return { ok: false, error: "A aula termina depois do fechamento." };
-  if (await isFolga(tenant, professor.id, input.data)) {
-    return { ok: false, error: "O professor não atende neste dia." };
-  }
-  if (isPastDateTime(input.data, input.hora, now)) {
-    return { ok: false, error: "Escolha um horário no futuro." };
+  const dia = horarioDoDia(settings, input.dataColeta);
+  if (!dia) return { ok: false, error: "A lavanderia não abre neste dia." };
+  const janela = janelaById(settings, input.janelaColeta);
+  if (!janela) return { ok: false, error: "Escolha a janela de coleta." };
+  if (isPastDate(input.dataColeta, now)) {
+    return { ok: false, error: "Escolha uma data de coleta no futuro." };
   }
   const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
-  const [y, m, d] = input.data.split("-").map(Number);
-  const [hh, mm] = input.hora.split(":").map(Number);
+  const [y, m, d] = input.dataColeta.split("-").map(Number);
+  const [hh, mm] = janela.inicio.split(":").map(Number);
   const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
   if (slot.getTime() - now.getTime() < antecedenciaMs) {
-    return { ok: false, error: `Agende com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` };
+    return { ok: false, error: `Peça a coleta com pelo menos ${settings.antecedencia_minima_min} min de antecedência.` };
   }
 
-  let aluno = await get<{ id: number; name: string; assinante: number }>(
-    "SELECT id, name, assinante FROM alunos WHERE tenant_id = ? AND phone = ?",
+  const resolvedItens: Array<{
+    servicoId: number; quantidade: number; preco_unitario: number; cobranca: string; subtotal: number;
+  }> = [];
+  for (const item of input.itens) {
+    const servicoId = Number(item.servicoId);
+    const quantidade = Number(item.quantidade);
+    if (!Number.isInteger(servicoId) || servicoId <= 0) {
+      return { ok: false, error: "Serviço inválido." };
+    }
+    if (!(quantidade > 0) || !Number.isFinite(quantidade)) {
+      return { ok: false, error: "Quantidade inválida." };
+    }
+    const servico = await get<ServicoRow>(
+      "SELECT id, name, price, cobranca, ativo FROM servicos WHERE id = ? AND tenant_id = ?",
+      [servicoId, tenant],
+    );
+    if (!servico || !servico.ativo) return { ok: false, error: "Serviço não encontrado." };
+    if (servico.cobranca === "peca" && !Number.isInteger(quantidade)) {
+      return { ok: false, error: "Quantidade de peça precisa ser inteira." };
+    }
+    const subtotal = Math.round(quantidade * servico.price * 100) / 100;
+    resolvedItens.push({
+      servicoId: servico.id,
+      quantidade,
+      preco_unitario: servico.price,
+      cobranca: servico.cobranca,
+      subtotal,
+    });
+  }
+
+  let cliente = await get<{ id: number; name: string }>(
+    "SELECT id, name FROM clientes WHERE tenant_id = ? AND phone = ?",
     [tenant, telefone],
   );
-  if (!aluno) {
+  if (!cliente) {
     const res = await run(
-      "INSERT INTO alunos (tenant_id, name, email, phone) VALUES (?, ?, ?, ?)",
-      [tenant, nome, (input.email ?? "").trim(), telefone],
+      "INSERT INTO clientes (tenant_id, name, email, phone, endereco, bairro) VALUES (?, ?, ?, ?, ?, ?)",
+      [tenant, nome, (input.email ?? "").trim(), telefone, endereco, bairro],
     );
-    aluno = { id: Number(res.lastInsertRowid), name: nome, assinante: 0 };
-  } else if (aluno.name !== nome) {
-    await run("UPDATE alunos SET name = ? WHERE id = ? AND tenant_id = ?", [nome, aluno.id, tenant]);
+    cliente = { id: Number(res.lastInsertRowid), name: nome };
+  } else {
+    await run(
+      "UPDATE clientes SET name = ?, email = COALESCE(NULLIF(?, ''), email), endereco = ?, bairro = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+      [nome, (input.email ?? "").trim(), endereco, bairro, cliente.id, tenant],
+    );
   }
-
-  const ocupadas = await vagasOcupadas(tenant, aula.id, professor.id, input.data, input.hora);
-  const listaEspera = ocupadas >= aula.capacidade;
 
   const hojeISO = now.toISOString().slice(0, 10);
-  const mes = mesDe(input.data);
-  let creditoOrigem = "avulso";
-  let total = aula.price;
-  let pacoteUsado: { id: number; creditos_restantes: number } | null = null;
-  if (!listaEspera) {
-    pacoteUsado = await pacoteComCredito(tenant, aluno.id, hojeISO);
-    if (pacoteUsado) {
-      creditoOrigem = "pacote";
-      total = 0;
-    } else {
-      const assinatura = await assinaturaComAulas(tenant, aluno.id, mes);
-      if (assinatura) {
-        creditoOrigem = "assinatura";
-        total = 0;
-      }
-    }
-  }
+  const plano = await planoComSaldo(tenant, cliente.id, hojeISO);
+  const taxaBairro = await taxaDoBairro(tenant, bairro);
+  const totais = calcularTotais(resolvedItens, taxaBairro, plano?.saldo_kg ?? 0);
 
-  const sinalValor = total > 0 ? calcularSinal(settings.sinal_tipo, settings.sinal_valor, total) : 0;
+  const sinalValor = totais.total > 0 ? calcularSinal(settings.sinal_tipo, settings.sinal_valor, totais.total) : 0;
   const pixChave = typeof env.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE : "";
   const pixNome = typeof env.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME : "";
   const pixCidade = typeof env.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE : "";
@@ -202,56 +177,77 @@ export async function createBooking(
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";
 
   const identifier = await nextBookingIdentifier();
-  const status = listaEspera ? "lista_espera" : "agendado";
+  const agora = now.toISOString().replace("T", " ").slice(0, 19);
+  const janelaEntrega = (input.janelaEntrega ?? input.janelaColeta).trim();
+  const dataEntrega = (input.dataEntrega ?? "").trim();
   const res = await run(
-    `INSERT INTO agendamentos (tenant_id, identifier, aluno_id, aula_id, professor_id, scheduled_date, start_time, end_time, status, origem, observacoes, termo_aceito, total, credito_origem, sinal_valor, sinal_status, sinal_pix)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
-    [tenant, identifier, aluno.id, aula.id, professor.id, input.data, input.hora, fimHora, status,
-     input.origem ?? "agendamento_publico", (input.observacoes ?? "").trim(), total, creditoOrigem,
-     sinalValor, sinalStatus, sinalPix],
+    `INSERT INTO pedidos (
+       tenant_id, identifier, cliente_id, status, origem, observacoes,
+       endereco, bairro, janela_coleta, janela_entrega, data_coleta, data_entrega,
+       total, taxa_bairro, peso_kg, saldo_debitado_kg, credito_origem,
+       sinal_valor, sinal_status, sinal_pix, recebido_em
+     ) VALUES (?, ?, ?, 'recebido', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tenant, identifier, cliente.id, input.origem ?? "pedido_publico",
+      (input.observacoes ?? "").trim(), endereco, bairro, janela.id, janelaEntrega,
+      input.dataColeta, dataEntrega, totais.total, taxaBairro, totais.pesoKg,
+      totais.debitKg, totais.creditoOrigem, sinalValor, sinalStatus, sinalPix, agora,
+    ],
   );
   const bookingId = Number(res.lastInsertRowid);
-  if (pacoteUsado) {
+  for (const item of resolvedItens) {
     await run(
-      "UPDATE pacotes_alunos SET creditos_restantes = creditos_restantes - 1 WHERE id = ? AND tenant_id = ?",
-      [pacoteUsado.id, tenant],
+      `INSERT INTO pedido_itens (tenant_id, pedido_id, servico_id, quantidade, preco_unitario, cobranca, subtotal)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [tenant, bookingId, item.servicoId, item.quantidade, item.preco_unitario, item.cobranca, item.subtotal],
+    );
+  }
+  if (plano && totais.debitKg > 0) {
+    await run(
+      "UPDATE planos_clientes SET saldo_kg = saldo_kg - ? WHERE id = ? AND tenant_id = ?",
+      [totais.debitKg, plano.id, tenant],
     );
   }
   return {
     ok: true,
     bookingId,
     identifier,
-    alunoId: aluno.id,
-    listaEspera,
-    creditoOrigem,
-    total,
+    clienteId: cliente.id,
+    creditoOrigem: totais.creditoOrigem,
+    total: totais.total,
+    pesoKg: totais.pesoKg,
+    saldoDebitadoKg: totais.debitKg,
+    taxaBairro,
     sinalValor,
     sinalPix,
     pixPayload,
   };
 }
 
-/** Cancela um agendamento e devolve o crédito (pacote ou assinatura). */
+/** Cancela um pedido e devolve o peso ao saldo do plano. */
 export async function cancelBooking(tenant: string, bookingId: number): Promise<boolean> {
-  const booking = await get<{ id: number; status: string; credito_origem: string; aluno_id: number; aula_id: number; professor_id: number; scheduled_date: string; start_time: string }>(
-    "SELECT id, status, credito_origem, aluno_id, aula_id, professor_id, scheduled_date, start_time FROM agendamentos WHERE id = ? AND tenant_id = ?",
+  const booking = await get<{
+    id: number; status: string; credito_origem: string; cliente_id: number; saldo_debitado_kg: number;
+  }>(
+    "SELECT id, status, credito_origem, cliente_id, saldo_debitado_kg FROM pedidos WHERE id = ? AND tenant_id = ?",
     [bookingId, tenant],
   );
-  if (!booking || booking.status === "concluido" || booking.status === "cancelado") return false;
+  if (!booking || booking.status === "entregue" || booking.status === "cancelado") return false;
+  const agora = new Date().toISOString().replace("T", " ").slice(0, 19);
   await run(
-    "UPDATE agendamentos SET status = 'cancelado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [bookingId, tenant],
+    "UPDATE pedidos SET status = 'cancelado', cancelado_em = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+    [agora, bookingId, tenant],
   );
-  if (booking.credito_origem === "pacote") {
-    const pacote = await get<{ id: number }>(
-      `SELECT id FROM pacotes_alunos WHERE tenant_id = ? AND aluno_id = ?
+  if (booking.credito_origem === "plano" && booking.saldo_debitado_kg > 0) {
+    const plano = await get<{ id: number }>(
+      `SELECT id FROM planos_clientes WHERE tenant_id = ? AND cliente_id = ?
        ORDER BY comprado_em DESC, id DESC LIMIT 1`,
-      [tenant, booking.aluno_id],
+      [tenant, booking.cliente_id],
     );
-    if (pacote) {
+    if (plano) {
       await run(
-        "UPDATE pacotes_alunos SET creditos_restantes = creditos_restantes + 1 WHERE id = ? AND tenant_id = ?",
-        [pacote.id, tenant],
+        "UPDATE planos_clientes SET saldo_kg = saldo_kg + ? WHERE id = ? AND tenant_id = ?",
+        [booking.saldo_debitado_kg, plano.id, tenant],
       );
     }
   }

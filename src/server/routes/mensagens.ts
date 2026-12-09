@@ -1,8 +1,8 @@
 /**
- * Mensagens do dono — avisos e campanhas manuais para os alunos.
+ * Mensagens do dono — avisos manuais para os clientes.
  *
- * O dono escreve a mensagem (com {nome} para o primeiro nome do aluno)
- * e agenda para todos os alunos ativos ou para um aluno só. Nada é
+ * O dono escreve a mensagem (com {nome} para o primeiro nome do cliente)
+ * e agenda para todos os clientes ativos ou para um cliente só. Nada é
  * enviado sozinho: cada envio vira um item na lista, com o link wa.me
  * pronto, e o dono marca como enviado depois de tocar no WhatsApp.
  */
@@ -34,35 +34,35 @@ mensagensRoutes.post("/api/mensagens", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as {
-    titulo?: string; mensagem?: string; aluno_id?: number; enviar_apos?: string;
+    titulo?: string; mensagem?: string; cliente_id?: number; enviar_apos?: string;
   } | null;
   const titulo = String(body?.titulo ?? "").trim();
   const mensagem = String(body?.mensagem ?? "").trim();
   if (!titulo) return c.json({ error: "Informe o título." }, 400);
   if (!mensagem) return c.json({ error: "Escreva a mensagem." }, 400);
   const enviarApos = String(body?.enviar_apos ?? "");
-  const alunoId = Number(body?.aluno_id ?? 0);
+  const clienteId = Number(body?.cliente_id ?? 0);
   const res = await run(
     "INSERT INTO mensagens_agendadas (tenant_id, titulo, mensagem, tipo, enviar_apos) VALUES (?, ?, ?, 'manual', ?)",
     [tenant, titulo, mensagem, enviarApos],
   );
   const mensagemId = Number(res.lastInsertRowid);
-  const alunos = alunoId > 0
+  const clientes = clienteId > 0
     ? await query<{ id: number; name: string; phone: string }>(
-        "SELECT id, name, phone FROM alunos WHERE id = ? AND tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0",
-        [alunoId, tenant],
+        "SELECT id, name, phone FROM clientes WHERE id = ? AND tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0",
+        [clienteId, tenant],
       )
     : await query<{ id: number; name: string; phone: string }>(
-        "SELECT id, name, phone FROM alunos WHERE tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0 ORDER BY name",
+        "SELECT id, name, phone FROM clientes WHERE tenant_id = ? AND COALESCE(nao_receber_whatsapp, 0) = 0 ORDER BY name",
         [tenant],
       );
-  for (const aluno of alunos) {
+  for (const cliente of clientes) {
     await run(
-      "INSERT INTO mensagem_envios (tenant_id, mensagem_id, aluno_id) VALUES (?, ?, ?)",
-      [tenant, mensagemId, aluno.id],
+      "INSERT INTO mensagem_envios (tenant_id, mensagem_id, cliente_id) VALUES (?, ?, ?)",
+      [tenant, mensagemId, cliente.id],
     );
   }
-  return c.json({ ok: true, id: mensagemId, envios: alunos.length }, 201);
+  return c.json({ ok: true, id: mensagemId, envios: clientes.length }, 201);
 });
 
 mensagensRoutes.get("/api/mensagens/:id", async (c) => {
@@ -74,15 +74,15 @@ mensagensRoutes.get("/api/mensagens/:id", async (c) => {
   );
   if (!mensagem) return c.json({ error: "Mensagem não encontrada." }, 404);
   const envios = await query(
-    `SELECT e.*, a.name as aluno_name, a.phone as aluno_phone
-     FROM mensagem_envios e LEFT JOIN alunos a ON a.id = e.aluno_id
-     WHERE e.tenant_id = ? AND e.mensagem_id = ? ORDER BY a.name`,
+    `SELECT e.*, cl.name as cliente_name, cl.phone as cliente_phone
+     FROM mensagem_envios e LEFT JOIN clientes cl ON cl.id = e.cliente_id
+     WHERE e.tenant_id = ? AND e.mensagem_id = ? ORDER BY cl.name`,
     [tenant, Number(c.req.param("id"))],
   );
   const texto = (mensagem as { mensagem: string }).mensagem;
   const lista = envios.map((e) => {
-    const renderizada = renderMensagem(texto, (e as { aluno_name: string }).aluno_name ?? "");
-    return { ...e, mensagem: renderizada, whatsapp_link: waMeLink((e as { aluno_phone: string }).aluno_phone ?? "", renderizada) };
+    const renderizada = renderMensagem(texto, (e as { cliente_name: string }).cliente_name ?? "");
+    return { ...e, mensagem: renderizada, whatsapp_link: waMeLink((e as { cliente_phone: string }).cliente_phone ?? "", renderizada) };
   });
   return c.json({ ...mensagem, envios: lista });
 });
