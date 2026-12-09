@@ -1,53 +1,67 @@
 /**
- * Agendamentos — máquina de status, caixa do dia e comissões.
+ * Pedidos — máquina de status, caixa do dia e agenda de coletas/entregas.
  *
- * Status: agendado -> confirmado -> concluido.
- *          agendado -> lista_espera -> agendado (vaga abriu).
- *          agendado/confirmado/lista_espera -> cancelado.
- * Concluir exige forma de pagamento e trava a comissão do professor.
- * Cancelar devolve o crédito do pacote ou da assinatura.
+ * Status: recebido -> lavando -> pronto -> entregue
+ *         recebido/lavando/pronto -> cancelado
+ * Entregar exige forma de pagamento ou total zerado (plano cobrindo).
+ * Cancelar devolve o peso debitado do plano.
  */
 import { get, query, run } from "../db.ts";
 import { formatBRL } from "../../shared/format.ts";
 import { parseLocalISO, janelaVencida } from "./lembretes.ts";
 
+export interface PedidoItemRow {
+  id: number;
+  servico_id: number;
+  quantidade: number;
+  preco_unitario: number;
+  cobranca: string;
+  subtotal: number;
+  servico_name?: string;
+}
+
 export interface BookingRow {
   id: number;
   identifier: string;
-  aluno_id: number;
-  aula_id: number;
-  professor_id: number;
-  scheduled_date: string;
-  start_time: string;
-  end_time: string;
+  cliente_id: number;
   status: string;
   origem: string;
   observacoes: string;
-  termo_aceito: number;
+  endereco: string;
+  bairro: string;
+  janela_coleta: string;
+  janela_entrega: string;
+  data_coleta: string;
+  data_entrega: string;
   total: number;
+  taxa_bairro: number;
   forma_pagamento: string;
-  comissao_valor: number;
+  peso_kg: number;
+  saldo_debitado_kg: number;
   credito_origem: string;
   sinal_valor: number;
   sinal_status: string;
-  aluno_name: string;
-  aluno_phone: string;
-  aula_name: string;
-  professor_name: string;
+  recebido_em: string;
+  lavando_em: string;
+  pronto_em: string;
+  entregue_em: string;
+  cancelado_em: string;
+  cliente_name: string;
+  cliente_phone: string;
 }
 
 export const BOOKING_STATUSES = [
-  "agendado", "confirmado", "concluido", "cancelado", "lista_espera",
+  "recebido", "lavando", "pronto", "entregue", "cancelado",
 ] as const;
 
 export type BookingStatus = (typeof BOOKING_STATUSES)[number];
 
 export const STATUS_LABELS: Record<BookingStatus, string> = {
-  agendado: "Agendado",
-  confirmado: "Confirmado",
-  concluido: "Concluído",
+  recebido: "Recebido",
+  lavando: "Lavando",
+  pronto: "Pronto",
+  entregue: "Entregue",
   cancelado: "Cancelado",
-  lista_espera: "Lista de espera",
 };
 
 export function statusLabel(status: string): string {
@@ -56,11 +70,11 @@ export function statusLabel(status: string): string {
 
 /** Transições permitidas de status. */
 export const ALLOWED_TRANSITIONS: Record<BookingStatus, BookingStatus[]> = {
-  agendado: ["confirmado", "cancelado", "lista_espera"],
-  confirmado: ["concluido", "cancelado"],
-  concluido: [],
+  recebido: ["lavando", "cancelado"],
+  lavando: ["pronto", "cancelado"],
+  pronto: ["entregue", "cancelado"],
+  entregue: [],
   cancelado: [],
-  lista_espera: ["agendado", "cancelado"],
 };
 
 export function canTransition(from: string, to: string): boolean {
@@ -69,12 +83,9 @@ export function canTransition(from: string, to: string): boolean {
 }
 
 const BOOKING_SELECT = `
-  SELECT b.*, c.name as aluno_name, c.phone as aluno_phone,
-         s.name as aula_name, st.name as professor_name
-  FROM agendamentos b
-  LEFT JOIN alunos c ON c.id = b.aluno_id
-  LEFT JOIN aulas s ON s.id = b.aula_id
-  LEFT JOIN professores st ON st.id = b.professor_id
+  SELECT b.*, c.name as cliente_name, c.phone as cliente_phone
+  FROM pedidos b
+  LEFT JOIN clientes c ON c.id = b.cliente_id
 `;
 
 export async function getBooking(tenant: string, id: number): Promise<BookingRow | null> {
@@ -95,15 +106,31 @@ export async function getBookingByIdentifier(tenant: string, identifier: string)
 
 export async function listBookingsForDate(tenant: string, dateISO: string): Promise<BookingRow[]> {
   return query<BookingRow>(
-    `${BOOKING_SELECT} WHERE b.tenant_id = ? AND b.scheduled_date = ? ORDER BY b.start_time, b.id`,
-    [tenant, dateISO],
+    `${BOOKING_SELECT}
+     WHERE b.tenant_id = ? AND (b.data_coleta = ? OR b.data_entrega = ?)
+       AND b.status != 'cancelado'
+     ORDER BY
+       CASE WHEN b.data_coleta = ? THEN 0 ELSE 1 END,
+       b.janela_coleta, b.janela_entrega, b.id`,
+    [tenant, dateISO, dateISO, dateISO],
   );
 }
 
-export async function listBookingsForAluno(tenant: string, alunoId: number): Promise<BookingRow[]> {
+export async function listBookingsForCliente(tenant: string, clienteId: number): Promise<BookingRow[]> {
   return query<BookingRow>(
-    `${BOOKING_SELECT} WHERE b.tenant_id = ? AND b.aluno_id = ? ORDER BY b.scheduled_date DESC, b.start_time DESC`,
-    [tenant, alunoId],
+    `${BOOKING_SELECT} WHERE b.tenant_id = ? AND b.cliente_id = ? ORDER BY b.data_coleta DESC, b.id DESC`,
+    [tenant, clienteId],
+  );
+}
+
+export async function listPedidoItens(tenant: string, pedidoId: number): Promise<PedidoItemRow[]> {
+  return query<PedidoItemRow>(
+    `SELECT pi.*, s.name as servico_name
+     FROM pedido_itens pi
+     LEFT JOIN servicos s ON s.id = pi.servico_id
+     WHERE pi.tenant_id = ? AND pi.pedido_id = ?
+     ORDER BY pi.id`,
+    [tenant, pedidoId],
   );
 }
 
@@ -111,50 +138,47 @@ export interface CaixaRow {
   date: string;
   total: number;
   por_forma: Record<string, number>;
-  comissao_por_professor: Array<{ professor_id: number; professor_name: string; comissao: number; atendimentos: number }>;
-  aulas: number;
-  produtos: number;
+  pedidos: number;
+  planos: number;
   sinais: number;
 }
 
-/** Caixa do dia: agendamentos concluídos + produtos vendidos no dia. */
+/** Caixa do dia: entregas pagas + planos vendidos no dia. */
 export async function caixaDoDia(tenant: string, dateISO: string): Promise<CaixaRow> {
-  const concluidos = await query<{ total: number; forma_pagamento: string; professor_id: number; professor_name: string; comissao_valor: number }>(
-    `SELECT b.total, b.forma_pagamento, b.professor_id, COALESCE(st.name, '') as professor_name, b.comissao_valor
-     FROM agendamentos b LEFT JOIN professores st ON st.id = b.professor_id
-     WHERE b.tenant_id = ? AND b.scheduled_date = ? AND b.status = 'concluido'`,
-    [tenant, dateISO],
+  const entregues = await query<{ total: number; forma_pagamento: string }>(
+    `SELECT total, forma_pagamento FROM pedidos
+     WHERE tenant_id = ? AND status = 'entregue'
+       AND (substr(entregue_em, 1, 10) = ? OR (entregue_em = '' AND data_entrega = ?))`,
+    [tenant, dateISO, dateISO],
   );
-  const produtos = await query<{ total: number; forma_pagamento: string }>(
-    `SELECT (quantidade * preco_unitario) as total, forma_pagamento
-     FROM agendamento_produtos WHERE tenant_id = ? AND substr(created_at, 1, 10) = ?`,
+  const planos = await query<{ total: number; forma_pagamento: string }>(
+    `SELECT p.preco as total, pc.forma_pagamento
+     FROM planos_clientes pc
+     JOIN planos p ON p.id = pc.plano_id
+     WHERE pc.tenant_id = ? AND pc.comprado_em = ?`,
     [tenant, dateISO],
   );
   const sinais = await query<{ valor: number }>(
-    `SELECT sinal_valor as valor FROM agendamentos
-     WHERE tenant_id = ? AND scheduled_date = ? AND sinal_status = 'confirmado'`,
+    `SELECT sinal_valor as valor FROM pedidos
+     WHERE tenant_id = ? AND data_coleta = ? AND sinal_status = 'confirmado'`,
     [tenant, dateISO],
   );
   const porForma: Record<string, number> = {};
-  const comissaoMap = new Map<number, { professor_name: string; comissao: number; atendimentos: number }>();
   let total = 0;
-  let aulas = 0;
-  for (const row of concluidos) {
+  let pedidosCount = 0;
+  for (const row of entregues) {
+    if (row.total <= 0) continue;
     const forma = row.forma_pagamento || "não informado";
     porForma[forma] = (porForma[forma] ?? 0) + row.total;
     total += row.total;
-    aulas += 1;
-    const entry = comissaoMap.get(row.professor_id) ?? { professor_name: row.professor_name, comissao: 0, atendimentos: 0 };
-    entry.comissao += row.comissao_valor;
-    entry.atendimentos += 1;
-    comissaoMap.set(row.professor_id, entry);
+    pedidosCount += 1;
   }
-  let produtosTotal = 0;
-  for (const row of produtos) {
+  let planosTotal = 0;
+  for (const row of planos) {
     const forma = row.forma_pagamento || "não informado";
     porForma[forma] = (porForma[forma] ?? 0) + row.total;
     total += row.total;
-    produtosTotal += 1;
+    planosTotal += 1;
   }
   let sinaisTotal = 0;
   for (const row of sinais) sinaisTotal += row.valor;
@@ -164,85 +188,46 @@ export async function caixaDoDia(tenant: string, dateISO: string): Promise<Caixa
     por_forma: Object.fromEntries(
       Object.entries(porForma).map(([k, v]) => [k, Math.round(v * 100) / 100]),
     ),
-    comissao_por_professor: [...comissaoMap.entries()].map(([id, v]) => ({
-      professor_id: id,
-      professor_name: v.professor_name,
-      comissao: Math.round(v.comissao * 100) / 100,
-      atendimentos: v.atendimentos,
-    })),
-    aulas,
-    produtos: produtosTotal,
+    pedidos: pedidosCount,
+    planos: planosTotal,
     sinais: Math.round(sinaisTotal * 100) / 100,
   };
 }
 
-/** Comissão do professor sobre o valor da aula, travada na conclusão. */
-export function calcularComissao(total: number, comissaoPercent: number): number {
-  return Math.round(total * (comissaoPercent / 100) * 100) / 100;
-}
-
-/** Resumo do dia para o painel: contagem por status + receita do dia. */
+/** Resumo do dia para o painel: coletas, lavando, entregas + receita. */
 export async function resumoDoDia(tenant: string, dateISO: string): Promise<{
   date: string;
   total: number;
   por_status: Record<string, number>;
   receita: number;
-  proximos: BookingRow[];
+  coletas: BookingRow[];
+  lavando: BookingRow[];
+  entregas: BookingRow[];
 }> {
   const rows = await listBookingsForDate(tenant, dateISO);
   const porStatus: Record<string, number> = {};
-  let receita = 0;
   for (const row of rows) {
     porStatus[row.status] = (porStatus[row.status] ?? 0) + 1;
-    if (row.status === "concluido") receita += row.total;
+  }
+  const lavando = await query<BookingRow>(
+    `${BOOKING_SELECT} WHERE b.tenant_id = ? AND b.status = 'lavando' ORDER BY b.updated_at, b.id`,
+    [tenant],
+  );
+  for (const row of lavando) {
+    if (!porStatus.lavando) porStatus.lavando = 0;
   }
   const caixa = await caixaDoDia(tenant, dateISO);
-  receita = caixa.total;
   return {
     date: dateISO,
     total: rows.length,
     por_status: porStatus,
-    receita: Math.round(receita * 100) / 100,
-    proximos: rows.filter((r) => r.status === "agendado" || r.status === "confirmado"),
+    receita: Math.round(caixa.total * 100) / 100,
+    coletas: rows.filter((r) => r.data_coleta === dateISO && (r.status === "recebido" || r.status === "lavando")),
+    lavando,
+    entregas: rows.filter((r) =>
+      (r.data_entrega === dateISO || r.status === "pronto") &&
+      (r.status === "pronto" || r.status === "entregue")),
   };
-}
-
-/** Quantas vagas ocupadas há numa aula (professor, data, hora). */
-export async function vagasOcupadas(
-  tenant: string, aulaId: number, professorId: number, dateISO: string, startTime: string,
-): Promise<number> {
-  const row = await get<{ count: number }>(
-    `SELECT COUNT(*) as count FROM agendamentos
-     WHERE tenant_id = ? AND aula_id = ? AND professor_id = ? AND scheduled_date = ? AND start_time = ?
-       AND status IN ('agendado', 'confirmado', 'concluido')`,
-    [tenant, aulaId, professorId, dateISO, startTime],
-  );
-  return row?.count ?? 0;
-}
-
-/**
- * Promove o primeiro da lista de espera quando uma vaga abre (cancelamento
- * ou conclusão que libera lugar). Devolve o agendamento promovido, ou null.
- */
-export async function promoverListaEspera(
-  tenant: string, aulaId: number, professorId: number, dateISO: string, startTime: string,
-): Promise<BookingRow | null> {
-  const aula = await get<{ capacidade: number }>(
-    "SELECT capacidade FROM aulas WHERE id = ? AND tenant_id = ?", [aulaId, tenant],
-  );
-  const capacidade = aula?.capacidade ?? 0;
-  const ocupadas = await vagasOcupadas(tenant, aulaId, professorId, dateISO, startTime);
-  if (ocupadas >= capacidade) return null;
-  const proximo = await get<BookingRow>(
-    `${BOOKING_SELECT} WHERE b.tenant_id = ? AND b.aula_id = ? AND b.professor_id = ? AND b.scheduled_date = ? AND b.start_time = ? AND b.status = 'lista_espera' ORDER BY b.created_at ASC, b.id ASC`,
-    [tenant, aulaId, professorId, dateISO, startTime],
-  );
-  if (!proximo) return null;
-  await run(
-    "UPDATE agendamentos SET status = 'agendado', updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [proximo.id, tenant],
-  );
-  return { ...proximo, status: "agendado" };
 }
 
 /** Formata o caixa do dia em texto (para o painel). */
@@ -250,7 +235,55 @@ export function caixaResumoTexto(caixa: CaixaRow): string {
   const formas = Object.entries(caixa.por_forma)
     .map(([forma, valor]) => `${forma}: ${formatBRL(valor)}`)
     .join(", ");
-  return `Caixa de ${caixa.date}: ${formatBRL(caixa.total)} (${caixa.aulas} aulas, ${caixa.produtos} produtos). ${formas}`;
+  return `Caixa de ${caixa.date}: ${formatBRL(caixa.total)} (${caixa.pedidos} pedidos, ${caixa.planos} planos). ${formas}`;
+}
+
+/**
+ * Calcula totais de um pedido a partir dos itens.
+ * Plano cobre só itens por kg; o que passar do saldo é cobrado à parte.
+ */
+export function calcularTotais(
+  itens: Array<{ quantidade: number; preco_unitario: number; cobranca: string }>,
+  taxaBairro: number,
+  saldoKgDisponivel: number,
+): {
+  pesoKg: number;
+  pecaValor: number;
+  kgValor: number;
+  debitKg: number;
+  debitValor: number;
+  total: number;
+  creditoOrigem: string;
+} {
+  let pesoKg = 0;
+  let pecaValor = 0;
+  let kgValor = 0;
+  for (const item of itens) {
+    const sub = Math.round(item.quantidade * item.preco_unitario * 100) / 100;
+    if (item.cobranca === "kg") {
+      pesoKg += item.quantidade;
+      kgValor += sub;
+    } else {
+      pecaValor += sub;
+    }
+  }
+  pesoKg = Math.round(pesoKg * 100) / 100;
+  kgValor = Math.round(kgValor * 100) / 100;
+  pecaValor = Math.round(pecaValor * 100) / 100;
+  const debitKg = Math.min(pesoKg, Math.max(0, saldoKgDisponivel));
+  const debitValor = pesoKg > 0
+    ? Math.round((debitKg / pesoKg) * kgValor * 100) / 100
+    : 0;
+  const total = Math.round((pecaValor + (kgValor - debitValor) + taxaBairro) * 100) / 100;
+  return {
+    pesoKg,
+    pecaValor,
+    kgValor,
+    debitKg: Math.round(debitKg * 100) / 100,
+    debitValor,
+    total,
+    creditoOrigem: debitKg > 0 ? "plano" : "avulso",
+  };
 }
 
 export { parseLocalISO, janelaVencida };

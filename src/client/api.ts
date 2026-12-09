@@ -1,4 +1,4 @@
-/** Cliente HTTP mínimo do facin-estudio (fetch + JSON). */
+/** Cliente HTTP mínimo do facin-lavanderia (fetch + JSON). */
 
 const TOKEN_KEY = "facin_token";
 const TENANT_KEY = "facin_tenant";
@@ -43,91 +43,77 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T;
 }
 
-export interface Aula {
+export interface Servico {
   id: number;
   name: string;
   description: string;
-  duration: number;
   price: number;
-  capacidade: number;
-  color: string;
-  category: string;
+  cobranca: string;
 }
 
-export interface Professor {
-  id: number;
-  name: string;
-  title: string;
-  color?: string;
-  comissao_percent?: number;
-}
-
-export interface Aluno {
-  id: number;
-  name: string;
-  email: string;
-  phone: string;
-  nao_receber_whatsapp?: number;
-  assinante?: number;
-  assinatura_desde?: string;
-}
-
-export interface Produto {
-  id: number;
-  name: string;
-  brand: string;
-  category: string;
-  price: number;
-  cost: number;
-  stock: number;
-}
-
-export interface Pacote {
+export interface Plano {
   id: number;
   nome: string;
-  aulas_inclusas: number;
+  kg_inclusos: number;
   preco: number;
   validade_dias: number;
   ativo: number;
 }
 
-export interface Agendamento {
+export interface Cliente {
+  id: number;
+  name: string;
+  email: string;
+  phone: string;
+  endereco?: string;
+  bairro?: string;
+  nao_receber_whatsapp?: number;
+}
+
+export interface Pedido {
   id: number;
   identifier: string;
-  aluno_id: number;
-  aula_id: number;
-  professor_id: number;
-  scheduled_date: string;
-  start_time: string;
-  end_time: string;
+  cliente_id: number;
   status: string;
   origem: string;
   observacoes: string;
-  termo_aceito: number;
+  endereco: string;
+  bairro: string;
+  janela_coleta: string;
+  janela_entrega: string;
+  data_coleta: string;
+  data_entrega: string;
   total: number;
+  taxa_bairro: number;
   forma_pagamento: string;
-  comissao_valor: number;
+  peso_kg: number;
+  saldo_debitado_kg: number;
   credito_origem: string;
   sinal_valor: number;
   sinal_status: string;
-  aluno_name?: string;
-  aluno_phone?: string;
-  aula_name?: string;
-  professor_name?: string;
+  cliente_name?: string;
+  cliente_phone?: string;
 }
 
 export interface FilaItem {
   id: number;
-  agendamento_id: number;
+  pedido_id: number;
   identifier: string;
-  aluno_name: string;
-  aluno_phone: string;
+  cliente_name: string;
+  cliente_phone: string;
   tipo: string;
   janela_min: number | null;
   mensagem: string;
   enviar_apos: string;
   status: string;
   whatsapp_link: string;
-  scheduled_date: string;
-  start_time: string;
+  data_coleta: string;
+  janela_coleta: string;
+}
+
+export interface JanelaColeta {
+  id: string;
+  label: string;
+  inicio: string;
+  fim: string;
 }

@@ -1,23 +1,12 @@
 /**
- * Auth de tenants — cadastro de estúdios, login e Google (Fase 3).
+ * Auth de tenants — cadastro de lavanderias, login e Google (Fase 3).
  *
  * Fluxos:
- *   - POST /api/auth/cadastro: cria a conta do estúdio (e-mail + senha),
+ *   - POST /api/auth/cadastro: cria a conta da lavanderia (e-mail + senha),
  *     o tenant com slug único e o seed próprio. Devolve token + tenant.
  *   - POST /api/auth/login: e-mail + senha -> token + tenant.
- *   - POST /api/auth/google: id_token do Google (GIS) -> conta por
- *     google_sub, cria o tenant quando é a primeira vez.
- *   - POST /api/auth/access/token: o Access já autenticou (JWT válido no
- *     header) -> token do app para o tenant do e-mail, criando a conta
- *     quando é a primeira vez.
- *   - POST /api/auth/access/cadastro: idem, com o nome do estúdio.
- *   - POST /api/auth/tenants: cria um tenant novo para a conta logada.
- *   - POST /api/auth/slug: troca o slug do tenant (único, sem quebrar
- *     os agendamentos antigos, que seguem o tenant_id interno).
- *
- * O token é um JWT HMAC com o segredo do tenant (owner_auth) ou, para
- * tenants sem PIN, um segredo derivado do e-mail — o login por conta
- * nunca depende do PIN do painel.
+ *   - POST /api/auth/google / access: login via Google ou Cloudflare Access.
+ *   - POST /api/auth/slug: troca o slug do tenant.
  */
 import { Hono } from "hono";
 import { get, run } from "../db.ts";
@@ -30,6 +19,12 @@ import { getSettings } from "../lib/settings.ts";
 export const authRoutes = new Hono();
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const SLUG_TABLES = [
+  "servicos", "clientes", "planos", "planos_clientes", "taxas_bairro",
+  "pedidos", "pedido_itens", "lembretes_fila", "mensagens_agendadas",
+  "mensagem_envios", "configuracoes", "owner_auth",
+];
 
 async function tenantSecret(tenant: string): Promise<string> {
   const row = await get<{ jwt_secret: string }>(
@@ -44,7 +39,7 @@ async function tenantSecret(tenant: string): Promise<string> {
   return secret;
 }
 
-async function issueToken(tenant: string, email: string): Promise<string> {
+async function issueToken(tenant: string, _email: string): Promise<string> {
   const secret = await tenantSecret(tenant);
   return signOwnerToken(secret, tenant, 24 * 60 * 60);
 }
@@ -66,7 +61,7 @@ function parseGoogleIdToken(idToken: string): { sub?: string; email?: string; na
 }
 
 async function findOrCreateTenantForEmail(
-  email: string, nomeEstudio: string, googleSub?: string,
+  email: string, nomeLavanderia: string, googleSub?: string,
 ): Promise<{ tenant: string; created: boolean }> {
   const existing = await get<{ tenant_id: string }>(
     "SELECT tenant_id FROM tenant_contas WHERE email = ?", [email],
@@ -79,17 +74,17 @@ async function findOrCreateTenantForEmail(
     }
     return { tenant: existing.tenant_id, created: false };
   }
-  let slug = slugifyTenant(nomeEstudio) || slugifyTenant(email.split("@")[0]);
-  if (!isValidTenantSlug(slug)) slug = `estudio-${Date.now().toString(36)}`;
+  let slug = slugifyTenant(nomeLavanderia) || slugifyTenant(email.split("@")[0]);
+  if (!isValidTenantSlug(slug)) slug = `lavanderia-${Date.now().toString(36)}`;
   let candidate = slug;
   let n = 2;
   while (await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [candidate]).catch(() => null)) {
     candidate = `${slug}-${n++}`;
   }
-  await run("INSERT INTO tenants (tenant_id, nome, whatsapp) VALUES (?, ?, '')", [candidate, nomeEstudio]);
+  await run("INSERT INTO tenants (tenant_id, nome, whatsapp) VALUES (?, ?, '')", [candidate, nomeLavanderia]);
   await run(
     "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, '', ?)",
-    [candidate, email, nomeEstudio, googleSub ?? ""],
+    [candidate, email, nomeLavanderia, googleSub ?? ""],
   );
   await seedTenant(candidate);
   return { tenant: candidate, created: true };
@@ -97,19 +92,19 @@ async function findOrCreateTenantForEmail(
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
   const body = await c.req.json().catch(() => null) as {
-    email?: string; senha?: string; nome?: string; nome_estudio?: string;
+    email?: string; senha?: string; nome?: string; nome_estudio?: string; nome_lavanderia?: string;
   } | null;
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
-  const nomeEstudio = String(body?.nome_estudio ?? body?.nome ?? "").trim();
+  const nomeLavanderia = String(body?.nome_lavanderia ?? body?.nome_estudio ?? body?.nome ?? "").trim();
   if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
-  if (nomeEstudio.length < 2) return c.json({ error: "Informe o nome do estúdio." }, 400);
+  if (nomeLavanderia.length < 2) return c.json({ error: "Informe o nome da lavanderia." }, 400);
   const dupe = await get<{ email: string }>(
     "SELECT email FROM tenant_contas WHERE email = ?", [email],
   ).catch(() => null);
   if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
-  const { tenant } = await findOrCreateTenantForEmail(email, nomeEstudio);
+  const { tenant } = await findOrCreateTenantForEmail(email, nomeLavanderia);
   const senhaHash = await hashPin(senha);
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [senhaHash, email]);
   const token = await issueToken(tenant, email);
@@ -133,7 +128,7 @@ authRoutes.post("/api/auth/login", async (c) => {
 });
 
 authRoutes.post("/api/auth/google", async (c) => {
-  const body = await c.req.json().catch(() => null) as { id_token?: string; nome_estudio?: string } | null;
+  const body = await c.req.json().catch(() => null) as { id_token?: string; nome_estudio?: string; nome_lavanderia?: string } | null;
   const claims = parseGoogleIdToken(String(body?.id_token ?? ""));
   if (!claims?.sub || !claims.email) return c.json({ error: "Login do Google inválido." }, 400);
   const bySub = await get<{ tenant_id: string; email: string }>(
@@ -143,8 +138,8 @@ authRoutes.post("/api/auth/google", async (c) => {
     const token = await issueToken(bySub.tenant_id, bySub.email);
     return c.json({ ok: true, token, tenant: bySub.tenant_id });
   }
-  const nomeEstudio = String(body?.nome_estudio ?? claims.name ?? "Meu estúdio").trim();
-  const { tenant, created } = await findOrCreateTenantForEmail(claims.email, nomeEstudio, claims.sub);
+  const nomeLavanderia = String(body?.nome_lavanderia ?? body?.nome_estudio ?? claims.name ?? "Minha lavanderia").trim();
+  const { tenant, created } = await findOrCreateTenantForEmail(claims.email, nomeLavanderia, claims.sub);
   const token = await issueToken(tenant, claims.email);
   return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
 });
@@ -152,7 +147,7 @@ authRoutes.post("/api/auth/google", async (c) => {
 authRoutes.post("/api/auth/access/token", async (c) => {
   const access = await verifyAccessRequest(c);
   if (!access) return c.json({ error: "Login do Access inválido." }, 401);
-  const { tenant } = await findOrCreateTenantForEmail(access.email, "Meu estúdio");
+  const { tenant } = await findOrCreateTenantForEmail(access.email, "Minha lavanderia");
   const token = await issueToken(tenant, access.email);
   return c.json({ ok: true, token, tenant });
 });
@@ -160,20 +155,20 @@ authRoutes.post("/api/auth/access/token", async (c) => {
 authRoutes.post("/api/auth/access/cadastro", async (c) => {
   const access = await verifyAccessRequest(c);
   if (!access) return c.json({ error: "Login do Access inválido." }, 401);
-  const body = await c.req.json().catch(() => null) as { nome_estudio?: string } | null;
-  const nomeEstudio = String(body?.nome_estudio ?? "Meu estúdio").trim();
-  const { tenant, created } = await findOrCreateTenantForEmail(access.email, nomeEstudio);
+  const body = await c.req.json().catch(() => null) as { nome_estudio?: string; nome_lavanderia?: string } | null;
+  const nomeLavanderia = String(body?.nome_lavanderia ?? body?.nome_estudio ?? "Minha lavanderia").trim();
+  const { tenant, created } = await findOrCreateTenantForEmail(access.email, nomeLavanderia);
   const token = await issueToken(tenant, access.email);
   return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
 });
 
 authRoutes.post("/api/auth/tenants", async (c) => {
   const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { nome_estudio?: string; email?: string } | null;
-  const nomeEstudio = String(body?.nome_estudio ?? "").trim();
+  const body = await c.req.json().catch(() => null) as { nome_estudio?: string; nome_lavanderia?: string; email?: string } | null;
+  const nomeLavanderia = String(body?.nome_lavanderia ?? body?.nome_estudio ?? "").trim();
   const email = String(body?.email ?? "").trim().toLowerCase();
-  if (nomeEstudio.length < 2) return c.json({ error: "Informe o nome do estúdio." }, 400);
-  const { tenant: novo, created } = await findOrCreateTenantForEmail(email || `${tenant}@facin.app`, nomeEstudio);
+  if (nomeLavanderia.length < 2) return c.json({ error: "Informe o nome da lavanderia." }, 400);
+  const { tenant: novo, created } = await findOrCreateTenantForEmail(email || `${tenant}@facin.app`, nomeLavanderia);
   return c.json({ ok: true, tenant: novo, created }, created ? 201 : 200);
 });
 
@@ -188,7 +183,7 @@ authRoutes.post("/api/auth/slug", async (c) => {
   if (taken) return c.json({ error: "Este endereço já está em uso." }, 409);
   await run("UPDATE tenants SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
   await run("UPDATE tenant_contas SET tenant_id = ? WHERE tenant_id = ?", [slug, tenant]);
-  for (const table of ["professores", "folgas_professor", "aulas", "alunos", "produtos", "pacotes", "pacotes_alunos", "assinaturas", "assinatura_pagamentos", "agendamentos", "agendamento_produtos", "lembretes_fila", "mensagens_agendadas", "mensagem_envios", "configuracoes", "owner_auth"]) {
+  for (const table of SLUG_TABLES) {
     await run(`UPDATE ${table} SET tenant_id = ? WHERE tenant_id = ?`, [slug, tenant]).catch(() => null);
   }
   return c.json({ ok: true, tenant: slug });
@@ -197,5 +192,5 @@ authRoutes.post("/api/auth/slug", async (c) => {
 authRoutes.get("/api/auth/me", async (c) => {
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  return c.json({ tenant, shopName: settings.nome || "Estúdio Piloto" });
+  return c.json({ tenant, shopName: settings.nome || "Lavanderia Piloto" });
 });

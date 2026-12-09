@@ -15,22 +15,22 @@ function setup() {
   return { req };
 }
 
-test("mensagens: criar mensagem gera envios para todos os alunos, com {nome} renderizado", async () => {
+test("mensagens: criar mensagem gera envios para todos os clientes, com {nome} renderizado", async () => {
   const { req } = setup();
   const empty = await req("/api/mensagens");
   assert.equal(empty.body.mensagens.length, 0);
   const created = await req("/api/mensagens", {
     method: "POST",
-    body: JSON.stringify({ titulo: "Aula extra", mensagem: "Oi, {nome}! Aula extra de sábado às 09:00." }),
+    body: JSON.stringify({ titulo: "Roupa pronta", mensagem: "Oi, {nome}! Sua roupa já está pronta." }),
   });
   assert.equal(created.res.status, 201);
   assert.equal(created.body.envios, 4);
   const list = await req("/api/mensagens");
   assert.equal(list.body.mensagens.length, 1);
-  assert.equal(list.body.mensagens[0].titulo, "Aula extra");
+  assert.equal(list.body.mensagens[0].titulo, "Roupa pronta");
   const detail = await req(`/api/mensagens/${created.body.id}`);
   assert.equal(detail.body.envios.length, 4);
-  const ana = detail.body.envios.find((e: any) => e.aluno_name === "Ana Souza");
+  const ana = detail.body.envios.find((e: any) => e.cliente_name === "Ana Souza");
   assert.ok(ana.mensagem.startsWith("Oi, Ana!"));
   assert.ok(ana.whatsapp_link.startsWith("https://wa.me/5581999112233"));
   const marcado = await req(`/api/mensagens/${created.body.id}/envios/${ana.id}/enviado`, { method: "POST" });

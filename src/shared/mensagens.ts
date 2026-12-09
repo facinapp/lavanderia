@@ -2,7 +2,7 @@
  * Mensagens por WhatsApp — disparo manual via wa.me, sem API paga.
  *
  * O facin NÃO envia sozinho: o dono toca "Enviar no WhatsApp" e o WhatsApp
- * abre no celular dele, com a mensagem pronta, pelo número do estúdio.
+ * abre no celular dele, com a mensagem pronta, pelo número da lavanderia.
  * Funções puras, usadas pelo servidor e pelo painel.
  */
 import { digitsOnly } from "./format.ts";
@@ -12,7 +12,7 @@ export function primeiroNome(nome: string): string {
   return (nome ?? "").trim().split(/\s+/)[0] ?? "";
 }
 
-/** Troca {nome} pelo primeiro nome do aluno. Sem {nome}, devolve o texto. */
+/** Troca {nome} pelo primeiro nome do cliente. Sem {nome}, devolve o texto. */
 export function renderMensagem(template: string, nome: string): string {
   return (template ?? "").replace(/\{nome\}/g, primeiroNome(nome));
 }
@@ -42,26 +42,36 @@ export function formatDataBR(dateISO: string): string {
 }
 
 /**
- * Mensagem de CONFIRMAÇÃO que o dono envia ao aluno (1 toque no painel):
- * "sua aula está confirmada". O envio acontece no WhatsApp do celular
- * do dono, pelo número do estúdio — o app só deixa a mensagem pronta.
+ * Mensagem de CONFIRMAÇÃO DE COLETA que o dono envia ao cliente
+ * (1 toque no painel). O envio acontece no WhatsApp do celular do dono.
  */
 export function confirmacaoDonoMessage(opts: {
   shopName: string;
   clientName: string;
-  className: string;
-  professorName: string;
-  date: string; // YYYY-MM-DD
-  startTime: string; // HH:MM
+  date: string;
+  janelaLabel: string;
+  identifier: string;
 }): string {
   return (
-    `Olá, ${primeiroNome(opts.clientName)}! Sua aula na ${opts.shopName} está confirmada:\n` +
-    `${opts.className} com ${opts.professorName}, dia ${formatDataBR(opts.date)} às ${opts.startTime}.\n` +
-    `Te esperamos! Qualquer coisa, responde aqui.`
+    `Olá, ${primeiroNome(opts.clientName)}! Sua coleta na ${opts.shopName} está confirmada.\n` +
+    `Pedido ${opts.identifier}, dia ${formatDataBR(opts.date)}, janela ${opts.janelaLabel}.\n` +
+    `Qualquer coisa, responde aqui.`
   );
 }
 
-/** Mensagem de RETORNO para quem não aparece há um tempo. */
+/** Aviso de roupa pronta. */
+export function roupaProntaMessage(opts: {
+  shopName: string;
+  clientName: string;
+  identifier: string;
+}): string {
+  return (
+    `Oi, ${primeiroNome(opts.clientName)}! Sua roupa do pedido ${opts.identifier} já está pronta na ${opts.shopName}. ` +
+    `Combinamos a entrega em breve.`
+  );
+}
+
+/** Mensagem de RETORNO para quem não manda roupa há um tempo. */
 export function retornoMessage(opts: {
   shopName: string;
   clientName: string;
@@ -71,7 +81,7 @@ export function retornoMessage(opts: {
     ? `faz ${Math.round(opts.diasSemVisita / 30)} ${Math.round(opts.diasSemVisita / 30) === 1 ? "mês" : "meses"}`
     : `faz ${opts.diasSemVisita} dias`;
   return (
-    `Oi, ${primeiroNome(opts.clientName)}! Aqui é da ${opts.shopName} — ${dias} que você não aparece. ` +
-    `Que tal marcar uma aula essa semana?`
+    `Oi, ${primeiroNome(opts.clientName)}! Aqui é da ${opts.shopName}. Já ${dias} sem um pedido seu. ` +
+    `Quando quiser, a gente busca a roupa aí.`
   );
 }

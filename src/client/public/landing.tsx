@@ -1,86 +1,27 @@
-/** Landing do estúdio — vitrine pública + entrada do agendamento. */
-import { useEffect, useState } from "preact/hooks";
-import { api, type Aula, type Professor } from "../api";
-
-function formatBRL(value: number): string {
-  return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-}
-
+/** Landing pública do piloto lavanderia. */
 export function Landing() {
-  const [nome, setNome] = useState("Estúdio Piloto");
-  const [aulas, setAulas] = useState<Aula[]>([]);
-  const [professores, setProfessores] = useState<Professor[]>([]);
-  const [erro, setErro] = useState("");
-
-  useEffect(() => {
-    api<{ nome: string }> ("GET", "/api/public/loja")
-      .then((d) => setNome(d.nome || "Estúdio Piloto"))
-      .catch(() => {});
-    api<{ aulas: Aula[] }>("GET", "/api/public/aulas")
-      .then((d) => setAulas(d.aulas))
-      .catch((e) => setErro(e.message));
-    api<{ professores: Professor[] }>("GET", "/api/public/professores")
-      .then((d) => setProfessores(d.professores))
-      .catch(() => {});
-  }, []);
-
   return (
-    <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px" }}>
+    <div style={{ maxWidth: 480, margin: "0 auto", minHeight: "100dvh", padding: "20px 20px 40px" }}>
       <header style={{ padding: "24px 0 8px" }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 28, color: "#12663D", letterSpacing: "-0.02em" }}>facin</p>
-        <h1 style={{ margin: "12px 0 8px", fontSize: 32, lineHeight: 1.15, letterSpacing: "-0.02em" }}>Agende sua aula</h1>
-        <p style={{ margin: 0, color: "#4A4640", fontSize: 17 }}>
-          Escolha a aula, o professor e o horário. Sem aplicativo, sem cadastro.
-        </p>
+        <p style={{ margin: 0, fontWeight: 700, fontSize: 32, color: "#12663D", letterSpacing: "-0.02em" }}>facin.app</p>
       </header>
-
-      <a href="/agendar" class="btn-primary" style={{ textDecoration: "none", margin: "20px 0" }}>
-        Agendar uma aula
-      </a>
-
-      {erro && <p style={{ color: "#8B1D1D" }}>{erro}</p>}
-
-      <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Aulas</h2>
-      {aulas.length === 0 && <p style={{ color: "#57534C" }}>Nenhuma aula cadastrada ainda.</p>}
-      {aulas.map((aula) => (
-        <div key={aula.id} class="card" style={{ marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-            <div>
-              <p style={{ margin: 0, fontWeight: 600, fontSize: 17 }}>{aula.name}</p>
-              <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{aula.description}</p>
-              <p style={{ margin: "8px 0 0", color: "#57534C", fontSize: 14 }}>
-                {aula.duration} min · até {aula.capacidade} alunos
-              </p>
-            </div>
-            <p class="font-mono" style={{ margin: 0, fontWeight: 700, whiteSpace: "nowrap" }}>
-              {formatBRL(aula.price)}
-            </p>
-          </div>
-        </div>
-      ))}
-
-      <h2 style={{ fontSize: 20, margin: "28px 0 12px" }}>Professores</h2>
-      {professores.map((prof) => (
-        <div key={prof.id} class="card" style={{ marginBottom: 12 }}>
-          <p style={{ margin: 0, fontWeight: 600 }}>{prof.name}</p>
-          <p style={{ margin: "4px 0 0", color: "#57534C", fontSize: 14 }}>{prof.title}</p>
-        </div>
-      ))}
-
-      <div class="card" style={{ marginTop: 28, background: "#E3F1EA", border: "none" }}>
-        <p style={{ margin: 0, fontWeight: 600 }}>O preço já está na tela.</p>
-        <p style={{ margin: "6px 0 0", color: "#4A4640", fontSize: 15 }}>
-          Cada aula mostra o valor. Você escolhe sabendo quanto custa.
+      <section style={{ marginTop: 32 }}>
+        <h1 style={{ fontSize: 24, fontWeight: 600, margin: "0 0 12px", lineHeight: 1.3, color: "#181715" }}>
+          Pedidos, coleta e entrega no celular
+        </h1>
+        <p style={{ margin: "0 0 28px", fontSize: 16, color: "#4A4640", lineHeight: 1.5 }}>
+          lavanderia.facin.app é a plataforma de pedidos, coleta e entrega para lavanderias.
+          Simples, barato e no celular. Começa grátis, sem cartão.
         </p>
-      </div>
-
-      <footer style={{ marginTop: 32, paddingTop: 16, borderTop: "1px solid #D4CEC2", color: "#57534C", fontSize: 14 }}>
-        <p style={{ margin: 0 }}>estudio.facin.app. Agendamento e gestão para estúdios.</p>
-        <p style={{ margin: "8px 0 0" }}>
-          <a href="/privacidade" style={{ color: "#12663D" }}>Política de Privacidade</a>
-          {" · "}
-          <a href="/painel" style={{ color: "#12663D" }}>Painel do dono</a>
-        </p>
+        <a href="/agendar" class="btn-primary" style={{ textDecoration: "none", marginBottom: 12 }}>
+          Pedir coleta
+        </a>
+        <a href="/painel" class="btn-secondary" style={{ textDecoration: "none" }}>
+          Entrar no painel
+        </a>
+      </section>
+      <footer style={{ marginTop: 48, color: "#57534C", fontSize: 13 }}>
+        <a href="/privacidade" style={{ color: "#57534C" }}>Privacidade</a>
       </footer>
     </div>
   );

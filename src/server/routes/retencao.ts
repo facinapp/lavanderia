@@ -1,5 +1,5 @@
 /**
- * Retenção — rotas do dono: quem não aparece há um tempo ("Hora de
+ * Retenção — rotas do dono: quem não manda roupa há um tempo ("Hora de
  * voltar"), com a mensagem pronta de retorno via wa.me.
  */
 import { Hono } from "hono";
@@ -23,15 +23,15 @@ retencaoRoutes.get("/api/retencao/retorno", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Estúdio Piloto";
+  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Lavanderia Piloto";
   const rows = await listarRetorno(tenant, settings.retorno_dias, todayISO());
   const lista = rows.map((r) => {
     const mensagem = retornoMessage({
       shopName,
-      clientName: r.aluno_name,
+      clientName: r.cliente_name,
       diasSemVisita: r.dias_sem_visita,
     });
-    return { ...r, mensagem, whatsapp_link: waMeLink(r.aluno_phone, mensagem) };
+    return { ...r, mensagem, whatsapp_link: waMeLink(r.cliente_phone, mensagem) };
   });
   return c.json({ retorno_dias: settings.retorno_dias, lista });
 });

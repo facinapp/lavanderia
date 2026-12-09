@@ -1,14 +1,12 @@
 /**
- * Configurações do estúdio — horários, antecedência, lembretes, sinal,
- * retorno e assinatura. Só o dono (ver routes/owner.ts).
+ * Configurações da lavanderia — horários, janelas, lembretes, sinal e retorno.
  */
 import { Hono } from "hono";
-import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
 import {
   getSettings, saveSettings, defaultSettings, parseHorarios,
-  parseLembreteJanelas, parseSinalTipo, DIAS_SEMANA,
+  parseLembreteJanelas, parseSinalTipo, parseJanelasColeta, DIAS_SEMANA,
 } from "../lib/settings.ts";
 
 export const settingsRoutes = new Hono();
@@ -59,50 +57,13 @@ settingsRoutes.put("/api/settings", async (c) => {
     next.sinal_tipo = parsed;
   }
   if (typeof body.sinal_valor === "number" && body.sinal_valor >= 0) next.sinal_valor = body.sinal_valor;
-  if (typeof body.assinatura_nome === "string") next.assinatura_nome = body.assinatura_nome.slice(0, 120);
-  if (typeof body.assinatura_preco === "number" && body.assinatura_preco >= 0) next.assinatura_preco = body.assinatura_preco;
-  if (typeof body.assinatura_aulas_mes === "number" && body.assinatura_aulas_mes >= 0) {
-    next.assinatura_aulas_mes = Math.floor(body.assinatura_aulas_mes);
+  if (body.janelas_coleta !== undefined) {
+    const parsed = parseJanelasColeta(body.janelas_coleta);
+    if (!parsed) return c.json({ error: "Janelas de coleta inválidas." }, 400);
+    next.janelas_coleta = parsed;
   }
-  if (typeof body.assinatura_ativo === "boolean") next.assinatura_ativo = body.assinatura_ativo;
   await saveSettings(tenant, next);
   return c.json({ ok: true, settings: next });
-});
-
-settingsRoutes.get("/api/settings/folgas", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const rows = await query(
-    "SELECT id, professor_id, dia_semana FROM folgas_professor WHERE tenant_id = ? ORDER BY professor_id, dia_semana",
-    [tenant],
-  );
-  return c.json({ folgas: rows });
-});
-
-settingsRoutes.post("/api/settings/folgas", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { professor_id?: number; dia_semana?: number } | null;
-  const professorId = Number(body?.professor_id ?? 0);
-  const dia = Number(body?.dia_semana ?? -1);
-  if (!Number.isInteger(professorId) || professorId <= 0) return c.json({ error: "Escolha o professor." }, 400);
-  if (!Number.isInteger(dia) || dia < 0 || dia > 6) return c.json({ error: "Dia inválido." }, 400);
-  const professor = await get<{ id: number }>(
-    "SELECT id FROM professores WHERE id = ? AND tenant_id = ?", [professorId, tenant],
-  );
-  if (!professor) return c.json({ error: "Professor não encontrado." }, 404);
-  await run(
-    "INSERT OR IGNORE INTO folgas_professor (tenant_id, professor_id, dia_semana) VALUES (?, ?, ?)",
-    [tenant, professorId, dia],
-  );
-  return c.json({ ok: true }, 201);
-});
-
-settingsRoutes.delete("/api/settings/folgas/:id", async (c) => {
-  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
-  const tenant = tenantId(c);
-  await run("DELETE FROM folgas_professor WHERE id = ? AND tenant_id = ?", [Number(c.req.param("id")), tenant]);
-  return c.json({ ok: true });
 });
 
 export { defaultSettings };

@@ -1,205 +1,138 @@
 /**
- * Rotas públicas — agendamento de aulas, sem login.
+ * Rotas públicas — pedido de coleta, sem login.
  *
- * Tudo aqui é público por natureza: aulas, professores, horários, pacotes
- * e o agendamento em si. O tenant vem de `?tenant=` (vitrine) ou do host.
- * Nada aqui toca dado do dono.
+ * Tudo aqui é público por natureza: serviços, planos, janelas e o pedido
+ * em si. O tenant vem de `?tenant=` (vitrine) ou do host. Nada aqui toca
+ * dado do dono.
  */
 import { Hono } from "hono";
-import { get, query, run } from "../db.ts";
+import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings, horarioDoDia, isFolga } from "../lib/settings.ts";
+import { getSettings, listTaxasBairro } from "../lib/settings.ts";
 import { createBooking, cancelBooking } from "../lib/create-booking.ts";
-import { getBookingByIdentifier, vagasOcupadas, promoverListaEspera, listBookingsForAluno } from "../lib/bookings.ts";
-import { carregarAgendamentoFila, gerarFilaParaAgendamento, limparFilaPendente } from "../lib/lembretes.ts";
-import { digitsOnly, isValidPhoneBR, isValidDateBR, minutesToTime } from "../../shared/format.ts";
+import { getBookingByIdentifier, listBookingsForCliente, listPedidoItens } from "../lib/bookings.ts";
+import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente } from "../lib/lembretes.ts";
+import { digitsOnly, isValidPhoneBR } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
 
 export const publicRoutes = new Hono();
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Estúdio Piloto";
+  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Lavanderia Piloto";
   return c.json({
     tenant,
     nome: settings.nome || shopName,
     whatsapp: settings.whatsapp,
     endereco: settings.endereco,
     horarios: settings.horarios,
+    janelas_coleta: settings.janelas_coleta,
     pix: {
       configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
     },
   });
 });
 
-publicRoutes.get("/api/public/aulas", async (c) => {
+publicRoutes.get("/api/public/servicos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const rows = await query(
-    "SELECT id, name, description, duration, price, capacidade, color, category FROM aulas WHERE tenant_id = ? ORDER BY name",
+    "SELECT id, name, description, price, cobranca FROM servicos WHERE tenant_id = ? AND ativo = 1 ORDER BY cobranca, name",
     [tenant],
   );
-  return c.json({ aulas: rows });
+  return c.json({ servicos: rows });
 });
 
-publicRoutes.get("/api/public/professores", async (c) => {
+publicRoutes.get("/api/public/planos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const rows = await query(
-    "SELECT id, name, title, color FROM professores WHERE tenant_id = ? ORDER BY name",
+    "SELECT id, nome, kg_inclusos, preco, validade_dias FROM planos WHERE tenant_id = ? AND ativo = 1 ORDER BY preco",
     [tenant],
   );
-  return c.json({ professores: rows });
+  return c.json({ planos: rows });
 });
 
-publicRoutes.get("/api/public/pacotes", async (c) => {
+publicRoutes.get("/api/public/taxas-bairro", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
-  const rows = await query(
-    "SELECT id, nome, aulas_inclusas, preco, validade_dias FROM pacotes WHERE tenant_id = ? AND ativo = 1 ORDER BY preco",
-    [tenant],
-  );
-  return c.json({ pacotes: rows });
+  const rows = await listTaxasBairro(tenant);
+  return c.json({ taxas: rows });
 });
 
-/**
- * Horários livres de um dia, para uma aula e um professor.
- * `professor_id=0` = qualquer professor: o slot vale quando algum
- * professor tem vaga. Cada slot traz vagas_restantes e professores livres.
- */
-publicRoutes.get("/api/public/disponibilidade", async (c) => {
-  await ensureSeeded();
-  const tenant = tenantId(c);
-  const aulaId = Number(c.req.query("aula_id") ?? 0);
-  const professorId = Number(c.req.query("professor_id") ?? 0);
-  const data = c.req.query("data") ?? "";
-  if (!Number.isInteger(aulaId) || aulaId <= 0) return c.json({ error: "Escolha a aula." }, 400);
-  if (!isValidDateBR(data)) return c.json({ error: "Data inválida." }, 400);
-  const aula = await get<{ id: number; name: string; duration: number; price: number; capacidade: number }>(
-    "SELECT id, name, duration, price, capacidade FROM aulas WHERE id = ? AND tenant_id = ?",
-    [aulaId, tenant],
-  );
-  if (!aula) return c.json({ error: "Aula não encontrada." }, 404);
-  const settings = await getSettings(tenant);
-  const dia = horarioDoDia(settings, data);
-  if (!dia) return c.json({ aula, data, horarios: [] });
-  const professores = professorId > 0
-    ? await query<{ id: number; name: string }>(
-        "SELECT id, name FROM professores WHERE id = ? AND tenant_id = ?", [professorId, tenant],
-      )
-    : await query<{ id: number; name: string }>(
-        "SELECT id, name FROM professores WHERE tenant_id = ? ORDER BY name", [tenant],
-      );
-  if (professores.length === 0) return c.json({ error: "Professor não encontrado." }, 404);
-  const now = new Date();
-  const antecedenciaMs = settings.antecedencia_minima_min * 60 * 1000;
-  const inicioMin = Number(dia.inicio.slice(0, 2)) * 60 + Number(dia.inicio.slice(3, 5));
-  const fimMin = Number(dia.fim.slice(0, 2)) * 60 + Number(dia.fim.slice(3, 5));
-  const passo = Math.max(15, settings.intervalo_min);
-  const horarios: Array<{ hora: string; vagas_restantes: number; professores: Array<{ id: number; name: string }> }> = [];
-  for (let start = inicioMin; start + aula.duration <= fimMin; start += passo) {
-    const hora = minutesToTime(start);
-    const [y, m, d] = data.split("-").map(Number);
-    const [hh, mm] = hora.split(":").map(Number);
-    const slot = new Date(y, m - 1, d, hh, mm, 0, 0);
-    if (slot.getTime() - now.getTime() < antecedenciaMs) continue;
-    const livres: Array<{ id: number; name: string }> = [];
-    let vagas = 0;
-    for (const prof of professores) {
-      if (await isFolga(tenant, prof.id, data)) continue;
-      const ocupadas = await vagasOcupadas(tenant, aula.id, prof.id, data, hora);
-      if (ocupadas < aula.capacidade) {
-        livres.push(prof);
-        vagas = Math.max(vagas, aula.capacidade - ocupadas);
-      }
-    }
-    if (livres.length > 0) horarios.push({ hora, vagas_restantes: vagas, professores: livres });
-  }
-  return c.json({ aula, data, horarios });
-});
-
-publicRoutes.post("/api/public/agendamentos", async (c) => {
+publicRoutes.post("/api/public/pedidos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as {
-    nome?: string; telefone?: string; email?: string; aula_id?: number;
-    professor_id?: number; data?: string; hora?: string; observacoes?: string;
-    termo_aceito?: boolean;
+    nome?: string; telefone?: string; email?: string;
+    endereco?: string; bairro?: string;
+    data_coleta?: string; janela_coleta?: string;
+    janela_entrega?: string; data_entrega?: string;
+    observacoes?: string;
+    itens?: Array<{ servico_id?: number; quantidade?: number }>;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
-  let professorId = Number(body.professor_id ?? 0);
-  if (professorId === 0) {
-    const aula = await get<{ capacidade: number }>(
-      "SELECT capacidade FROM aulas WHERE id = ? AND tenant_id = ?", [Number(body.aula_id ?? 0), tenant],
-    );
-    if (!aula) return c.json({ error: "Escolha a aula." }, 400);
-    const professores = await query<{ id: number }>(
-      "SELECT id FROM professores WHERE tenant_id = ? ORDER BY id", [tenant],
-    );
-    let escolhido = 0;
-    for (const prof of professores) {
-      if (await isFolga(tenant, prof.id, String(body.data ?? ""))) continue;
-      const ocupadas = await vagasOcupadas(tenant, Number(body.aula_id), prof.id, String(body.data ?? ""), String(body.hora ?? ""));
-      if (ocupadas < aula.capacidade) { escolhido = prof.id; break; }
-    }
-    if (!escolhido) return c.json({ error: "Sem vaga neste horário." }, 409);
-    professorId = escolhido;
-  }
+  const itens = (body.itens ?? []).map((i) => ({
+    servicoId: Number(i.servico_id ?? 0),
+    quantidade: Number(i.quantidade ?? 0),
+  }));
   const result = await createBooking(
     {
       tenant,
       nome: body.nome ?? "",
       telefone: body.telefone ?? "",
       email: body.email ?? "",
-      aulaId: Number(body.aula_id ?? 0),
-      professorId,
-      data: String(body.data ?? ""),
-      hora: String(body.hora ?? ""),
+      endereco: body.endereco ?? "",
+      bairro: body.bairro ?? "",
+      dataColeta: String(body.data_coleta ?? ""),
+      janelaColeta: String(body.janela_coleta ?? ""),
+      janelaEntrega: body.janela_entrega,
+      dataEntrega: body.data_entrega,
+      itens,
       observacoes: body.observacoes ?? "",
-      termoAceito: body.termo_aceito === true,
-      origem: "agendamento_publico",
+      origem: "pedido_publico",
     },
     (c.env ?? {}) as Record<string, unknown>,
   );
   if (!result.ok) return c.json({ error: result.error }, 400);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Estúdio Piloto";
+  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Lavanderia Piloto";
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
   const booking = await getBookingByIdentifier(tenant, result.identifier!);
+  const pedidoItens = await listPedidoItens(tenant, result.bookingId!);
   return c.json({
     ok: true,
     identifier: result.identifier,
-    lista_espera: result.listaEspera,
     credito_origem: result.creditoOrigem,
     total: result.total,
+    peso_kg: result.pesoKg,
+    saldo_debitado_kg: result.saldoDebitadoKg,
+    taxa_bairro: result.taxaBairro,
     sinal_valor: result.sinalValor,
     sinal_pix: result.sinalPix ?? "",
     pix_payload: result.pixPayload ?? "",
     booking,
+    itens: pedidoItens,
   }, 201);
 });
 
-publicRoutes.get("/api/public/meus-agendamentos", async (c) => {
+publicRoutes.get("/api/public/meus-pedidos", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const telefone = digitsOnly(c.req.query("telefone") ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  const aluno = await get<{ id: number }>(
-    "SELECT id FROM alunos WHERE tenant_id = ? AND phone = ?", [tenant, telefone],
+  const cliente = await get<{ id: number }>(
+    "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?", [tenant, telefone],
   );
-  if (!aluno) return c.json({ agendamentos: [] });
-  const rows = await listBookingsForAluno(tenant, aluno.id);
-  return c.json({ agendamentos: rows });
+  if (!cliente) return c.json({ pedidos: [] });
+  const rows = await listBookingsForCliente(tenant, cliente.id);
+  return c.json({ pedidos: rows });
 });
 
-publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
+publicRoutes.post("/api/public/pedidos/:id/cancelar", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const identifier = c.req.param("id");
@@ -207,62 +140,15 @@ publicRoutes.post("/api/public/agendamentos/:id/cancelar", async (c) => {
   const telefone = digitsOnly(body?.telefone ?? "");
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   const booking = await getBookingByIdentifier(tenant, identifier);
-  if (!booking || booking.aluno_phone !== telefone) {
-    return c.json({ error: "Agendamento não encontrado." }, 404);
+  if (!booking || booking.cliente_phone !== telefone) {
+    return c.json({ error: "Pedido não encontrado." }, 404);
   }
-  if (booking.status === "concluido" || booking.status === "cancelado") {
-    return c.json({ error: "Este agendamento não pode ser cancelado." }, 400);
+  if (booking.status === "entregue" || booking.status === "cancelado" || booking.status === "lavando" || booking.status === "pronto") {
+    return c.json({ error: "Este pedido não pode ser cancelado." }, 400);
   }
   await cancelBooking(tenant, booking.id);
-  await promoverListaEspera(tenant, booking.aula_id, booking.professor_id, booking.scheduled_date, booking.start_time);
+  await cancelarFilaPendente(tenant, booking.id);
   return c.json({ ok: true });
-});
-
-publicRoutes.post("/api/public/agendamentos/:id/remarcar", async (c) => {
-  await ensureSeeded();
-  const tenant = tenantId(c);
-  const identifier = c.req.param("id");
-  const body = await c.req.json().catch(() => null) as {
-    telefone?: string; data?: string; hora?: string; professor_id?: number;
-  } | null;
-  const telefone = digitsOnly(body?.telefone ?? "");
-  if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
-  if (!isValidDateBR(String(body?.data ?? ""))) return c.json({ error: "Data inválida." }, 400);
-  const booking = await getBookingByIdentifier(tenant, identifier);
-  if (!booking || booking.aluno_phone !== telefone) {
-    return c.json({ error: "Agendamento não encontrado." }, 404);
-  }
-  if (booking.status === "concluido" || booking.status === "cancelado") {
-    return c.json({ error: "Este agendamento não pode ser remarcado." }, 400);
-  }
-  const professorId = Number(body?.professor_id ?? booking.professor_id);
-  const aula = await get<{ duration: number; capacidade: number }>(
-    "SELECT duration, capacidade FROM aulas WHERE id = ? AND tenant_id = ?", [booking.aula_id, tenant],
-  );
-  if (!aula) return c.json({ error: "Aula não encontrada." }, 404);
-  const settings = await getSettings(tenant);
-  const dia = horarioDoDia(settings, String(body!.data));
-  if (!dia) return c.json({ error: "O estúdio não abre neste dia." }, 400);
-  const hora = String(body!.hora ?? "");
-  if (hora < dia.inicio || hora >= dia.fim) return c.json({ error: "Horário fora do funcionamento." }, 400);
-  const fimHora = minutesToTime(Number(hora.slice(0, 2)) * 60 + Number(hora.slice(3, 5)) + aula.duration);
-  if (fimHora > dia.fim) return c.json({ error: "A aula termina depois do fechamento." }, 400);
-  if (await isFolga(tenant, professorId, String(body!.data))) {
-    return c.json({ error: "O professor não atende neste dia." }, 400);
-  }
-  const ocupadas = await vagasOcupadas(tenant, booking.aula_id, professorId, String(body!.data), hora);
-  if (ocupadas >= aula.capacidade) return c.json({ error: "Sem vaga neste horário." }, 409);
-  const old = { aula_id: booking.aula_id, professor_id: booking.professor_id, date: booking.scheduled_date, time: booking.start_time };
-  await run(
-    "UPDATE agendamentos SET scheduled_date = ?, start_time = ?, end_time = ?, professor_id = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-    [String(body!.data), hora, fimHora, professorId, booking.id, tenant],
-  );
-  await limparFilaPendente(tenant, booking.id);
-  const apt = await carregarAgendamentoFila(tenant, booking.id);
-  if (apt) await gerarFilaParaAgendamento(tenant, (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Estúdio Piloto", apt, settings.lembrete_janelas);
-  await promoverListaEspera(tenant, old.aula_id, old.professor_id, old.date, old.time);
-  const updated = await getBookingByIdentifier(tenant, identifier);
-  return c.json({ ok: true, booking: updated });
 });
 
 publicRoutes.get("/api/public/auth-config", async (c) => {
@@ -273,7 +159,7 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
     google: true,
     emailSenha: true,
     pin: true,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Estúdio Piloto",
+    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Lavanderia Piloto",
   });
 });
 
