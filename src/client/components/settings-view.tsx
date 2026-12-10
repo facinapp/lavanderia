@@ -36,30 +36,58 @@ export function SettingsView() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState("");
-  const [carregando, setCarregando] = useState(false);
+  const [carregando, setCarregando] = useState(true);
+  const [salvando, setSalvando] = useState(false);
+
+  async function carregar() {
+    setErro("");
+    setCarregando(true);
+    try {
+      const data = await api<Settings>("GET", "/api/settings");
+      setSettings(data);
+    } catch (e) {
+      setSettings(null);
+      setErro((e as Error).message || "Não foi possível carregar as configurações.");
+    } finally {
+      setCarregando(false);
+    }
+  }
 
   useEffect(() => {
-    api<Settings>("GET", "/api/settings")
-      .then(setSettings)
-      .catch((e) => setErro(e.message));
+    carregar();
   }, []);
 
   async function salvar() {
     if (!settings) return;
     setErro("");
     setOk("");
-    setCarregando(true);
+    setSalvando(true);
     try {
       await api("PUT", "/api/settings", settings);
       setOk("Configurações salvas.");
     } catch (e) {
       setErro((e as Error).message);
     } finally {
-      setCarregando(false);
+      setSalvando(false);
     }
   }
 
-  if (!settings) return <p style={{ color: "#57534C" }}>Carregando...</p>;
+  if (carregando) {
+    return <p style={{ color: "#57534C" }}>Carregando ajustes...</p>;
+  }
+
+  if (!settings) {
+    return (
+      <div>
+        <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
+          {erro || "Não foi possível carregar as configurações."}
+        </p>
+        <button class="btn-primary" style={{ marginTop: 16 }} onClick={carregar}>
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -135,7 +163,7 @@ export function SettingsView() {
       {(settings.janelas_coleta || []).map((j, idx) => (
         <div key={j.id} class="card" style={{ marginBottom: 8 }}>
           <p style={{ margin: 0, fontWeight: 600 }}>{j.label}</p>
-          <p class="font-mono" style={{ margin: "4px 0 0", fontSize: 14 }}>{j.inicio}–{j.fim}</p>
+          <p class="font-mono" style={{ margin: "4px 0 0", fontSize: 14 }}>{j.inicio} às {j.fim}</p>
           <button
             class="btn-secondary"
             style={{ height: 40, marginTop: 8 }}
@@ -160,7 +188,7 @@ export function SettingsView() {
         }}
       />
       <div style={{ marginTop: 12 }}>
-        <label class="label" htmlFor="cfg-ret">Dias sem pedido para "Hora de voltar"</label>
+        <label class="label" htmlFor="cfg-ret">Dias sem pedido para &quot;Hora de voltar&quot;</label>
         <input
           id="cfg-ret" class="field" inputMode="numeric" type="number" min={1}
           value={settings.retorno_dias}
@@ -190,8 +218,8 @@ export function SettingsView() {
         </div>
       )}
 
-      <button class="btn-primary" style={{ marginTop: 24 }} disabled={carregando} onClick={salvar}>
-        {carregando ? "Salvando..." : "Salvar configurações"}
+      <button class="btn-primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
+        {salvando ? "Salvando..." : "Salvar configurações"}
       </button>
     </div>
   );

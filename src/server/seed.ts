@@ -98,10 +98,20 @@ export async function seedTenant(tenant: string): Promise<void> {
       [tenant, bairro, taxa],
     );
   }
+  const tenantRow = await get<{ nome: string }>(
+    "SELECT nome FROM tenants WHERE tenant_id = ?", [tenant],
+  ).catch(() => null);
   await run(
     "INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp) VALUES (?, '', '')",
     [tenant],
   );
+  if (tenantRow?.nome) {
+    await run(
+      `INSERT INTO configuracoes (tenant_id, nome) VALUES (?, ?)
+       ON CONFLICT(tenant_id) DO UPDATE SET nome = COALESCE(NULLIF(configuracoes.nome, ''), excluded.nome)`,
+      [tenant, tenantRow.nome],
+    );
+  }
 }
 
 export async function listServicos(tenant: string): Promise<unknown[]> {

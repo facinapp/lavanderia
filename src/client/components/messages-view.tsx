@@ -28,14 +28,20 @@ export function MessagesView() {
   const [texto, setTexto] = useState("");
   const [aberta, setAberta] = useState<null | { id: number; titulo: string; envios: Envio[] }>(null);
   const [erro, setErro] = useState("");
+  const [carregandoLista, setCarregandoLista] = useState(true);
   const [carregando, setCarregando] = useState(false);
 
   async function carregar() {
+    setErro("");
+    setCarregandoLista(true);
     try {
       const d = await api<{ mensagens: Mensagem[] }>("GET", "/api/mensagens");
       setMensagens(d.mensagens);
     } catch (e) {
-      setErro((e as Error).message);
+      setMensagens([]);
+      setErro((e as Error).message || "Não foi possível carregar as mensagens.");
+    } finally {
+      setCarregandoLista(false);
     }
   }
 
@@ -73,6 +79,19 @@ export function MessagesView() {
     } catch (e) {
       setErro((e as Error).message);
     }
+  }
+
+  if (carregandoLista && mensagens.length === 0 && !erro) {
+    return <p style={{ color: "#57534C" }}>Carregando mensagens...</p>;
+  }
+
+  if (!carregandoLista && erro && mensagens.length === 0) {
+    return (
+      <div>
+        <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>{erro}</p>
+        <button class="btn-primary" style={{ marginTop: 12 }} onClick={carregar}>Tentar de novo</button>
+      </div>
+    );
   }
 
   return (

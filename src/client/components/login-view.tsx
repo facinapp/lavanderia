@@ -9,12 +9,13 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
   const [senha, setSenha] = useState("");
   const [nomeLavanderia, setNomeLavanderia] = useState("");
   const [cadastro, setCadastro] = useState(false);
-  const [erro, setErro] = useState("");
+  const [erroPin, setErroPin] = useState("");
+  const [erroConta, setErroConta] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [criarPin, setCriarPin] = useState(false);
 
   async function entrarPin() {
-    setErro("");
+    setErroPin("");
     setCarregando(true);
     try {
       if (criarPin) {
@@ -27,9 +28,9 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
       const msg = (e as Error).message;
       if (msg.includes("Nenhum PIN criado")) {
         setCriarPin(true);
-        setErro("Crie o PIN de acesso do painel (4 a 8 dígitos). Só a primeira vez.");
+        setErroPin("Crie o PIN de acesso do painel (4 a 8 dígitos). Só a primeira vez.");
       } else {
-        setErro(msg);
+        setErroPin(msg);
       }
     } finally {
       setCarregando(false);
@@ -37,7 +38,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
   }
 
   async function entrarConta() {
-    setErro("");
+    setErroConta("");
     setCarregando(true);
     try {
       const path = cadastro ? "/api/auth/cadastro" : "/api/auth/login";
@@ -48,10 +49,14 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
       setToken(d.token, d.tenant);
       props.onLogin(d.tenant);
     } catch (e) {
-      setErro((e as Error).message);
+      setErroConta((e as Error).message);
     } finally {
       setCarregando(false);
     }
+  }
+
+  function trocarModo(proximo: "pin" | "conta") {
+    setModo(proximo);
   }
 
   return (
@@ -66,32 +71,33 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
         <button
           class="btn-secondary"
           style={{ background: modo === "pin" ? "#E3F1EA" : undefined, borderColor: modo === "pin" ? "#12663D" : undefined }}
-          onClick={() => setModo("pin")}
+          onClick={() => trocarModo("pin")}
         >
           PIN
         </button>
         <button
           class="btn-secondary"
           style={{ background: modo === "conta" ? "#E3F1EA" : undefined, borderColor: modo === "conta" ? "#12663D" : undefined }}
-          onClick={() => setModo("conta")}
+          onClick={() => trocarModo("conta")}
         >
           Conta
         </button>
       </div>
 
-      {erro && (
-        <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
-          {erro}
-        </p>
-      )}
-
       {modo === "pin" && (
         <div>
+          {erroPin && (
+            <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
+              {erroPin}
+            </p>
+          )}
           <label class="label" htmlFor="pin">{criarPin ? "Crie o PIN de acesso" : "PIN de acesso"}</label>
           <input
             id="pin"
             class="field"
+            type="password"
             inputMode="numeric"
+            autoComplete="one-time-code"
             placeholder="••••"
             maxLength={8}
             value={pin}
@@ -122,6 +128,11 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
 
       {modo === "conta" && (
         <div>
+          {erroConta && (
+            <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
+              {erroConta}
+            </p>
+          )}
           {cadastro && (
             <div style={{ marginBottom: 16 }}>
               <label class="label" htmlFor="nome-lavanderia">Nome da lavanderia</label>
@@ -139,7 +150,8 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
             id="email"
             class="field"
             inputMode="email"
-            placeholder="voce@exemplo.com"
+            autoComplete="email"
+            placeholder="você@exemplo.com"
             value={email}
             onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
           />
@@ -149,6 +161,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
               id="senha"
               class="field"
               type="password"
+              autoComplete={cadastro ? "new-password" : "current-password"}
               placeholder="Sua senha"
               value={senha}
               onInput={(e) => setSenha((e.target as HTMLInputElement).value)}
@@ -162,7 +175,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
           </button>
           <button
             style={{ background: "none", border: "none", color: "#12663D", fontWeight: 600, marginTop: 16, cursor: "pointer", width: "100%" }}
-            onClick={() => { setCadastro(!cadastro); setErro(""); }}
+            onClick={() => { setCadastro(!cadastro); setErroConta(""); }}
           >
             {cadastro ? "Já tenho conta" : "Criar conta da lavanderia"}
           </button>

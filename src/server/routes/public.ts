@@ -21,11 +21,17 @@ publicRoutes.get("/api/public/loja", async (c) => {
   await ensureSeeded();
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Lavanderia Piloto";
+  const row = await get<{ nome: string; whatsapp: string }>(
+    "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?", [tenant],
+  ).catch(() => null);
+  const nome =
+    settings.nome ||
+    row?.nome ||
+    (tenant === "default" ? ((c.env?.FACIN_SHOP_NAME as string) || "Lavanderia Piloto") : tenant);
   return c.json({
     tenant,
-    nome: settings.nome || shopName,
-    whatsapp: settings.whatsapp,
+    nome,
+    whatsapp: settings.whatsapp || row?.whatsapp || "",
     endereco: settings.endereco,
     horarios: settings.horarios,
     janelas_coleta: settings.janelas_coleta,
