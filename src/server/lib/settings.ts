@@ -128,6 +128,13 @@ export function parseJanelasColeta(value: unknown): JanelaColeta[] | null {
   return out;
 }
 
+async function tenantDisplayName(tenant: string): Promise<string> {
+  const row = await get<{ nome: string }>(
+    "SELECT nome FROM tenants WHERE tenant_id = ?", [tenant],
+  ).catch(() => null);
+  return (row?.nome ?? "").trim();
+}
+
 export async function getSettings(tenant: string): Promise<Settings> {
   const row = await get<{
     nome: string; whatsapp: string; endereco: string;
@@ -136,13 +143,17 @@ export async function getSettings(tenant: string): Promise<Settings> {
     sinal_valor: number; janelas_coleta: string;
   }>("SELECT nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, janelas_coleta FROM configuracoes WHERE tenant_id = ?", [tenant])
     .catch(() => null);
-  if (!row) return defaultSettings();
+  const base = defaultSettings();
+  const fallbackNome = await tenantDisplayName(tenant);
+  if (!row) {
+    return { ...base, nome: fallbackNome };
+  }
   const parsed = parseHorarios(safeJson(row.horarios));
   const janelas = parseLembreteJanelas(safeJson(row.lembrete_janelas));
   const janelasColeta = parseJanelasColeta(safeJson(row.janelas_coleta));
-  const base = defaultSettings();
+  const nomeCfg = (row.nome ?? "").trim();
   return {
-    nome: row.nome ?? "",
+    nome: nomeCfg || fallbackNome,
     whatsapp: row.whatsapp ?? "",
     endereco: row.endereco ?? "",
     antecedencia_minima_min: Number.isFinite(row.antecedencia_minima_min) ? row.antecedencia_minima_min : base.antecedencia_minima_min,
