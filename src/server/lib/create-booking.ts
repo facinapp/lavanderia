@@ -115,6 +115,7 @@ export async function createBooking(
   const resolvedItens: Array<{
     servicoId: number; quantidade: number; preco_unitario: number; cobranca: string; subtotal: number;
   }> = [];
+  const pedidoIds: number[] = [];
   for (const item of input.itens) {
     const servicoId = Number(item.servicoId);
     const quantidade = Number(item.quantidade);
@@ -124,10 +125,20 @@ export async function createBooking(
     if (!(quantidade > 0) || !Number.isFinite(quantidade)) {
       return { ok: false, error: "Quantidade inválida." };
     }
-    const servico = await get<ServicoRow>(
-      "SELECT id, name, price, cobranca, ativo FROM servicos WHERE id = ? AND tenant_id = ?",
-      [servicoId, tenant],
-    );
+    pedidoIds.push(servicoId);
+  }
+  const uniqueIds = [...new Set(pedidoIds)];
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const servicoRows = await query<ServicoRow>(
+    `SELECT id, name, price, cobranca, ativo FROM servicos
+     WHERE tenant_id = ? AND id IN (${placeholders})`,
+    [tenant, ...uniqueIds],
+  );
+  const servicosById = new Map(servicoRows.map((s) => [s.id, s]));
+  for (const item of input.itens) {
+    const servicoId = Number(item.servicoId);
+    const quantidade = Number(item.quantidade);
+    const servico = servicosById.get(servicoId);
     if (!servico || !servico.ativo) return { ok: false, error: "Serviço não encontrado." };
     if (servico.cobranca === "peca" && !Number.isInteger(quantidade)) {
       return { ok: false, error: "Quantidade de peça precisa ser inteira." };

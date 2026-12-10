@@ -2,10 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { DateInput, parseDateInput, formatDateInput } from "../components/date-input";
 import type { JanelaColeta, Servico } from "../api";
-
-function formatBRL(value: number): string {
-  return (value ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-}
+import { formatBRL, formatISODateBR, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
 
 function tenantFromUrl(): string {
   const q = new URLSearchParams(window.location.search).get("tenant");
@@ -21,6 +18,14 @@ function nextWorkdayISO(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+interface PedidoResumo {
+  identifier: string;
+  status: string;
+  total: number;
+  data_coleta: string;
+  janela_coleta: string;
+}
+
 export function Agendar() {
   const tenantQ = tenantFromUrl();
   const tenantParam = tenantQ ? `?tenant=${tenantQ}` : "";
@@ -28,6 +33,7 @@ export function Agendar() {
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [janelas, setJanelas] = useState<JanelaColeta[]>([]);
   const [lojaNome, setLojaNome] = useState("Lavanderia");
+  const [tenantConfirmado, setTenantConfirmado] = useState(tenantQ || "default");
   const [qtd, setQtd] = useState<Record<number, number>>({});
   const [endereco, setEndereco] = useState("");
   const [bairro, setBairro] = useState("");
@@ -37,22 +43,43 @@ export function Agendar() {
   const [telefone, setTelefone] = useState("");
   const [email, setEmail] = useState("");
   const [erro, setErro] = useState("");
+  const [carregando, setCarregando] = useState(true);
   const [enviando, setEnviando] = useState(false);
   const [resultado, setResultado] = useState<null | {
-    identifier: string; total: number; sinal_valor: number;
+    identifier: string; total: number; sinal_valor: number; data_coleta: string; janela_coleta: string;
   }>(null);
+  const [meusPedidos, setMeusPedidos] = useState<PedidoResumo[] | null>(null);
+  const [consultando, setConsultando] = useState(false);
 
-  useEffect(() => {
-    Promise.all([
-      fetch(`/api/public/loja${tenantParam}`).then((r) => r.json()),
-      fetch(`/api/public/servicos${tenantParam}`).then((r) => r.json()),
-    ]).then(([loja, svc]) => {
+  async function carregar() {
+    setErro("");
+    setCarregando(true);
+    try {
+      const [lojaRes, svcRes] = await Promise.all([
+        fetch(`/api/public/loja${tenantParam}`),
+        fetch(`/api/public/servicos${tenantParam}`),
+      ]);
+      const loja = await lojaRes.json();
+      const svc = await svcRes.json();
+      if (!lojaRes.ok) throw new Error(loja.error || "Não foi possível carregar a lavanderia.");
+      if (!svcRes.ok) throw new Error(svc.error || "Não foi possível carregar os serviços.");
+      if (tenantQ && loja.tenant && loja.tenant !== tenantQ) {
+        throw new Error("Esta lavanderia não foi encontrada.");
+      }
       setLojaNome(loja.nome || "Lavanderia");
+      setTenantConfirmado(loja.tenant || tenantQ || "default");
       setJanelas(loja.janelas_coleta || []);
       if ((loja.janelas_coleta || [])[0]) setJanelaColeta(loja.janelas_coleta[0].id);
       setServicos(svc.servicos || []);
-    }).catch(() => setErro("Não foi possível carregar os serviços."));
-  }, []);
+    } catch (e) {
+      setErro((e as Error).message || "Não foi possível carregar os serviços.");
+      setServicos([]);
+    } finally {
+      setCarregando(false);
+    }
+  }
+
+  useEffect(() => { carregar(); }, []);
 
   const itensSelecionados = servicos
     .filter((s) => (qtd[s.id] ?? 0) > 0)
@@ -82,7 +109,13 @@ export function Agendar() {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Erro ao criar pedido.");
-      setResultado({ identifier: body.identifier, total: body.total, sinal_valor: body.sinal_valor });
+      setResultado({
+        identifier: body.identifier,
+        total: body.total,
+        sinal_valor: body.sinal_valor,
+        data_coleta: body.booking?.data_coleta || dataColeta,
+        janela_coleta: body.booking?.janela_coleta || janelaColeta,
+      });
     } catch (e) {
       setErro((e as Error).message);
     } finally {
@@ -90,17 +123,97 @@ export function Agendar() {
     }
   }
 
+  async function consultarPedidos() {
+    setErro("");
+    setConsultando(true);
+    try {
+      if (!isValidPhoneBR(telefone)) throw new Error("Informe o telefone com DDD.");
+      const res = await fetch(`/api/public/meus-pedidos?telefone=${encodeURIComponent(telefone)}${tenantQ ? `&tenant=${tenantQ}` : ""}`);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || "Não foi possível consultar os pedidos.");
+      setMeusPedidos(body.pedidos || []);
+    } catch (e) {
+      setErro((e as Error).message);
+      setMeusPedidos(null);
+    } finally {
+      setConsultando(false);
+    }
+  }
+
+  async function cancelarPedido(identifier: string) {
+    setErro("");
+    try {
+      const res = await fetch(`/api/public/pedidos/${identifier}/cancelar${tenantParam}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ telefone }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || "Não foi possível cancelar.");
+      await consultarPedidos();
+    } catch (e) {
+      setErro((e as Error).message);
+    }
+  }
+
   if (resultado) {
+    const janelaLabel = janelas.find((j) => j.id === resultado.janela_coleta);
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: 20, minHeight: "100dvh" }}>
         <p style={{ fontWeight: 700, fontSize: 24, color: "#12663D", margin: "12px 0" }}>facin.app</p>
         <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>Pedido recebido</h1>
-        <p style={{ color: "#4A4640" }}>
+        <p style={{ color: "#4A4640", lineHeight: 1.5 }}>
           Pedido <strong>{resultado.identifier}</strong> na {lojaNome}.
-          Total {formatBRL(resultado.total)}.
-          A lavanderia confirma a coleta no celular.
         </p>
-        <a href="/" class="btn-secondary" style={{ textDecoration: "none", marginTop: 24 }}>Voltar</a>
+        <p style={{ color: "#4A4640", lineHeight: 1.5 }}>
+          Coleta em {formatISODateBR(resultado.data_coleta)}
+          {janelaLabel ? ` · ${janelaLabel.label} (${janelaLabel.inicio} às ${janelaLabel.fim})` : ""}.
+        </p>
+        <p class="font-mono" style={{ fontWeight: 700, margin: "12px 0" }}>
+          Total {formatBRL(resultado.total)}
+          {resultado.sinal_valor > 0 ? ` · sinal ${formatBRL(resultado.sinal_valor)}` : ""}.
+        </p>
+        <p style={{ color: "#57534C", fontSize: 14 }}>
+          A lavanderia confirma a coleta no celular. Use o telefone do pedido para ver ou cancelar.
+        </p>
+        <div style={{ marginTop: 20 }}>
+          <label class="label">Telefone com DDD</label>
+          <input
+            class="field"
+            value={telefone}
+            onInput={(e) => setTelefone(formatPhoneBR((e.target as HTMLInputElement).value))}
+            placeholder="(81) 99999-0000"
+          />
+          <button class="btn-primary" style={{ marginTop: 12 }} disabled={consultando} onClick={consultarPedidos}>
+            {consultando ? "Consultando..." : "Ver meus pedidos"}
+          </button>
+        </div>
+        {erro && (
+          <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12, marginTop: 12 }}>
+            {erro}
+          </p>
+        )}
+        {meusPedidos && (
+          <div style={{ marginTop: 16 }}>
+            {meusPedidos.length === 0 && <p style={{ color: "#57534C" }}>Nenhum pedido neste telefone.</p>}
+            {meusPedidos.map((p) => (
+              <div key={p.identifier} class="card" style={{ marginBottom: 10 }}>
+                <p style={{ margin: 0, fontWeight: 600 }}>{p.identifier} · {p.status}</p>
+                <p style={{ margin: "4px 0 0", fontSize: 14, color: "#4A4640" }}>
+                  Coleta {formatISODateBR(p.data_coleta)} · {formatBRL(p.total)}
+                </p>
+                {p.status === "recebido" && (
+                  <button class="btn-secondary" style={{ height: 40, marginTop: 8 }} onClick={() => cancelarPedido(p.identifier)}>
+                    Cancelar pedido
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <a href={tenantQ ? `/p/${tenantQ}` : "/"} class="btn-secondary" style={{ textDecoration: "none", marginTop: 24 }}>
+          Voltar
+        </a>
       </div>
     );
   }
@@ -109,16 +222,30 @@ export function Agendar() {
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px 20px 40px", minHeight: "100dvh" }}>
       <p style={{ fontWeight: 700, fontSize: 24, color: "#12663D", margin: "12px 0" }}>facin.app</p>
       <h1 style={{ fontSize: 24, margin: "8px 0 4px" }}>Pedir coleta</h1>
-      <p style={{ color: "#57534C", margin: "0 0 20px", fontSize: 14 }}>Passo {passo} de 3 · {lojaNome}</p>
-      {erro && (
+      <p style={{ color: "#57534C", margin: "0 0 20px", fontSize: 14 }}>
+        Passo {passo} de 3 · {lojaNome}
+      </p>
+      {carregando && <p style={{ color: "#57534C" }}>Carregando serviços...</p>}
+      {!carregando && erro && passo === 1 && servicos.length === 0 && (
+        <div>
+          <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
+            {erro}
+          </p>
+          <button class="btn-primary" style={{ marginTop: 12 }} onClick={carregar}>Tentar de novo</button>
+        </div>
+      )}
+      {erro && !(passo === 1 && servicos.length === 0) && (
         <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
           {erro}
         </p>
       )}
 
-      {passo === 1 && (
+      {!carregando && servicos.length > 0 && passo === 1 && (
         <div>
           <h2 style={{ fontSize: 19, margin: "0 0 12px" }}>Serviços</h2>
+          <p style={{ color: "#57534C", fontSize: 13, margin: "0 0 12px" }}>
+            Itens de {lojaNome}{tenantConfirmado ? ` (${tenantConfirmado})` : ""}.
+          </p>
           {servicos.map((s) => (
             <div key={s.id} class="card" style={{ marginBottom: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
               <div>
@@ -167,7 +294,7 @@ export function Agendar() {
           <label class="label" style={{ marginTop: 12 }}>Janela</label>
           <select class="field" value={janelaColeta} onChange={(e) => setJanelaColeta((e.target as HTMLSelectElement).value)}>
             {janelas.map((j) => (
-              <option key={j.id} value={j.id}>{j.label} ({j.inicio}–{j.fim})</option>
+              <option key={j.id} value={j.id}>{j.label} ({j.inicio} às {j.fim})</option>
             ))}
           </select>
           <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
@@ -194,9 +321,17 @@ export function Agendar() {
           <label class="label">Nome</label>
           <input class="field" value={nome} onInput={(e) => setNome((e.target as HTMLInputElement).value)} />
           <label class="label" style={{ marginTop: 12 }}>Telefone com DDD</label>
-          <input class="field" value={telefone} onInput={(e) => setTelefone((e.target as HTMLInputElement).value)} placeholder="(81) 99999-0000" />
+          <input
+            class="field"
+            value={telefone}
+            onInput={(e) => setTelefone(formatPhoneBR((e.target as HTMLInputElement).value))}
+            placeholder="(81) 99999-0000"
+          />
           <label class="label" style={{ marginTop: 12 }}>E-mail (opcional)</label>
           <input class="field" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
+          <p style={{ margin: "12px 0 0", fontSize: 14, color: "#4A4640" }}>
+            Resumo: {itensSelecionados.length} item(ns) · coleta {formatISODateBR(dataColeta)} · {formatBRL(subtotal)}
+          </p>
           <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
             <button class="btn-secondary" onClick={() => setPasso(2)}>Voltar</button>
             <button class="btn-primary" disabled={enviando} onClick={enviar}>

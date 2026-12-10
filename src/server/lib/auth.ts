@@ -3,10 +3,13 @@
  * Google, mesmo padrão da mecânica).
  *
  * O PIN vive SÓ como hash (sal + SHA-256) na tabela `owner_auth` do D1.
- * O token de sessão é um JWT HMAC assinado com o segredo da mesma linha
- * (ou FACIN_JWT_SECRET, quando configurado). Sem PIN criado, o painel
- * fica em modo piloto ABERTO (sem token). Com PIN criado, as rotas do
- * dono exigem o token — exceto o login e o setup.
+ * O token de sessão (conta ou PIN) é um JWT HMAC assinado SEMPRE com o
+ * `jwt_secret` da linha `owner_auth` do tenant (ou FACIN_JWT_SECRET,
+ * quando configurado). Cadastro e login de conta criam essa linha com
+ * pin_hash vazio se ela ainda não existir — sem segredo derivado de
+ * e-mail. Sem PIN criado, o painel fica em modo piloto ABERTO (sem
+ * token). Com PIN criado, as rotas do dono exigem o token — exceto o
+ * login e o setup.
  *
  * O JWT do Access válido vale como login do dono (plano A): quando
  * CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD estão configurados e o header
@@ -19,7 +22,7 @@
  * sem Access configurado, só o token do PIN entra. Nunca modo piloto.
  */
 import { get, run } from "../db.ts";
-import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin } from "./owner-crypto.ts";
+import { signOwnerToken, verifyOwnerToken, hashPin, verifyPin, isValidPin, generateJwtSecret } from "./owner-crypto.ts";
 import { verifyAccessRequest } from "./access.ts";
 import { tenantId } from "./tenancy.ts";
 
@@ -48,6 +51,26 @@ async function getOwnerAuth(tenant: string): Promise<OwnerAuthRow | null> {
     [tenant],
   ).catch(() => null);
   return row ?? null;
+}
+
+/**
+ * Garante a linha `owner_auth` do tenant com um jwt_secret estável.
+ * pin_hash vazio = conta sem PIN (o painel ainda pode usar o token da
+ * conta). Idempotente: se a linha já existe, devolve o segredo atual.
+ */
+export async function ensureOwnerAuthSecret(tenant: string): Promise<string> {
+  const existing = await getOwnerAuth(tenant);
+  if (existing?.jwt_secret) return existing.jwt_secret;
+  const secret = generateJwtSecret();
+  await run(
+    "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)",
+    [tenant, secret],
+  );
+  const row = await getOwnerAuth(tenant);
+  if (!row?.jwt_secret) {
+    throw new Error("Não foi possível criar o segredo da conta.");
+  }
+  return row.jwt_secret;
 }
 
 function envSecret(c: { env?: Record<string, unknown> }): string | null {
@@ -88,7 +111,7 @@ export async function setupOwnerPin(
   const existing = await getOwnerAuth(tenant);
   if (existing?.pin_hash) return { ok: false, error: "PIN já criado para esta lavanderia." };
   if (envPin(c)) return { ok: false, error: "PIN já criado para esta lavanderia." };
-  const secret = crypto.randomUUID() + crypto.randomUUID();
+  const secret = existing?.jwt_secret || generateJwtSecret();
   await run(
     `INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, ?, ?)
      ON CONFLICT(tenant_id) DO UPDATE SET pin_hash = excluded.pin_hash, updated_at = datetime('now')`,
@@ -107,7 +130,7 @@ export async function loginOwnerPin(
   const env = envPin(c);
   if (env) {
     if (pin !== env) return { ok: false, error: "PIN incorreto." };
-    const secret = envSecret(c) ?? `facin:${tenant}:${env}`;
+    const secret = envSecret(c) ?? await ensureOwnerAuthSecret(tenant);
     return { ok: true, token: await signOwnerToken(secret, tenant, 24 * 60 * 60) };
   }
   const row = await getOwnerAuth(tenant);

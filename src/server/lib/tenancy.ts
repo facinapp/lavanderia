@@ -12,8 +12,10 @@
  *   2. parâmetro `?tenant=` da URL (cadastro e vitrine no staging, onde
  *      várias lavanderias dividem o mesmo Worker workers.dev);
  *   3. header `x-facin-tenant` (painel do dono e testes multi-tenant);
- *   4. variável de ambiente `FACIN_TENANT_ID` (um tenant por deploy);
- *   5. `default` — o tenant do piloto, dono único.
+ *   4. claim `tenant` do Bearer (token da conta/PIN), sem verificar a
+ *      assinatura aqui — a guarda do dono valida depois;
+ *   5. variável de ambiente `FACIN_TENANT_ID` (um tenant por deploy);
+ *   6. `default` — o tenant do piloto, dono único.
  *
  * Fase 1: o painel do dono é aberto (modo piloto, sem PIN). O `?tenant=` /
  * header NÃO abrem dados do dono sozinhos nas fases com auth: as rotas do
@@ -25,6 +27,23 @@
 export const DEFAULT_TENANT = "default";
 
 const TENANT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function tenantFromBearer(authHeader: string | undefined): string | null {
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7);
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(
+      new TextDecoder().decode(
+        Uint8Array.from(atob(padded + "=".repeat((4 - (padded.length % 4)) % 4)), (ch) => ch.charCodeAt(0)),
+      ),
+    ) as { tenant?: string };
+    if (typeof payload.tenant === "string" && TENANT_RE.test(payload.tenant)) return payload.tenant;
+  } catch { /* token malformado — segue para as outras fontes */ }
+  return null;
+}
 
 export function resolveTenantId(c: {
   env?: Record<string, unknown>;
@@ -41,6 +60,8 @@ export function resolveTenantId(c: {
   } catch { /* sem query — segue */ }
   const fromHeader = c.req?.header?.("x-facin-tenant");
   if (typeof fromHeader === "string" && TENANT_RE.test(fromHeader)) return fromHeader;
+  const fromToken = tenantFromBearer(c.req?.header?.("authorization"));
+  if (fromToken) return fromToken;
   const fromEnv = c.env?.FACIN_TENANT_ID;
   if (typeof fromEnv === "string" && TENANT_RE.test(fromEnv)) return fromEnv;
   return DEFAULT_TENANT;
