@@ -244,7 +244,7 @@ export function Agendar() {
         <div>
           <h2 style={{ fontSize: 19, margin: "0 0 12px" }}>Serviços</h2>
           <p style={{ color: "#57534C", fontSize: 13, margin: "0 0 12px" }}>
-            Itens de {lojaNome}{tenantConfirmado ? ` (${tenantConfirmado})` : ""}.
+            Itens de {lojaNome}.
           </p>
           {servicos.map((s) => (
             <div key={s.id} class="card" style={{ marginBottom: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>

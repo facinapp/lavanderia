@@ -151,7 +151,7 @@ export function LoginView(props: { onLogin: (tenant: string) => void }) {
             class="field"
             inputMode="email"
             autoComplete="email"
-            placeholder="voce@exemplo.com"
+            placeholder="você@exemplo.com"
             value={email}
             onInput={(e) => setEmail((e.target as HTMLInputElement).value)}
           />
