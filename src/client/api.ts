@@ -133,3 +133,15 @@ export interface JanelaColeta {
   inicio: string;
   fim: string;
 }
+
+export interface TaxaBairro {
+  id: number;
+  bairro: string;
+  taxa: number;
+}
+
+export interface TaxaBairro {
+  id: number;
+  bairro: string;
+  taxa: number;
+}
