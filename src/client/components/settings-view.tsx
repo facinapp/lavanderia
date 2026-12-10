@@ -1,6 +1,7 @@
-/** Configurações da lavanderia — horários, janelas, lembretes e sinal. */
+/** Ajustes da lavanderia — horários, janelas, lembretes e sinal. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
+import { ScreenTitle, Card, SkeletonList, ErrorRetry, BannerOk, BannerErro, TouchButton } from "./ui";
 
 interface DiaHorario {
   aberto: boolean;
@@ -38,6 +39,7 @@ export function SettingsView() {
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
+  const [novaJanela, setNovaJanela] = useState({ label: "", inicio: "08:00", fim: "12:00" });
 
   async function carregar() {
     setErro("");
@@ -72,29 +74,47 @@ export function SettingsView() {
     }
   }
 
+  function adicionarJanela() {
+    if (!settings) return;
+    const label = novaJanela.label.trim();
+    if (!label) {
+      setErro("Informe o nome da janela de coleta.");
+      return;
+    }
+    const id = `j${Date.now()}`;
+    setSettings({
+      ...settings,
+      janelas_coleta: [...(settings.janelas_coleta || []), { id, label, inicio: novaJanela.inicio, fim: novaJanela.fim }],
+    });
+    setNovaJanela({ label: "", inicio: "08:00", fim: "12:00" });
+    setErro("");
+  }
+
   if (carregando) {
-    return <p style={{ color: "#57534C" }}>Carregando ajustes...</p>;
+    return (
+      <div>
+        <ScreenTitle title="Ajustes" subtitle="Nome, expediente e coleta" />
+        <SkeletonList rows={4} />
+      </div>
+    );
   }
 
   if (!settings) {
     return (
       <div>
-        <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
-          {erro || "Não foi possível carregar as configurações."}
-        </p>
-        <button class="btn-primary" style={{ marginTop: 16 }} onClick={carregar}>
-          Tentar de novo
-        </button>
+        <ScreenTitle title="Ajustes" />
+        <ErrorRetry mensagem={erro || "Não foi possível carregar as configurações."} onRetry={carregar} />
       </div>
     );
   }
 
   return (
     <div>
-      {erro && <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>{erro}</p>}
-      {ok && <p style={{ color: "#0D4F2F", background: "#E3F1EA", borderRadius: 12, padding: 12 }}>{ok}</p>}
+      <ScreenTitle title="Ajustes" subtitle="Nome, expediente e coleta" />
+      {erro && <BannerErro>{erro}</BannerErro>}
+      {ok && <BannerOk>{ok}</BannerOk>}
 
-      <h3 style={{ fontSize: 19, margin: "8px 0 12px" }}>A lavanderia</h3>
+      <h2 style={{ fontSize: 17, margin: "8px 0 12px" }}>A lavanderia</h2>
       <label class="label" htmlFor="cfg-nome">Nome</label>
       <input id="cfg-nome" class="field" value={settings.nome} onInput={(e) => setSettings({ ...settings, nome: (e.target as HTMLInputElement).value })} />
       <div style={{ marginTop: 12 }}>
@@ -106,12 +126,12 @@ export function SettingsView() {
         <input id="cfg-end" class="field" placeholder="Rua, número, bairro" value={settings.endereco} onInput={(e) => setSettings({ ...settings, endereco: (e.target as HTMLInputElement).value })} />
       </div>
 
-      <h3 style={{ fontSize: 19, margin: "24px 0 12px" }}>Expediente</h3>
+      <h2 style={{ fontSize: 17, margin: "24px 0 12px" }}>Expediente</h2>
       {DIAS.map((dia, i) => {
         const h = settings.horarios[String(i)] ?? { aberto: false, inicio: "08:00", fim: "18:00" };
         return (
-          <div key={i} class="card" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, cursor: "pointer" }}>
+          <Card key={i} style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, cursor: "pointer", minHeight: 48 }}>
               <input
                 type="checkbox"
                 checked={h.aberto}
@@ -119,7 +139,7 @@ export function SettingsView() {
                   ...settings,
                   horarios: { ...settings.horarios, [String(i)]: { ...h, aberto: (e.target as HTMLInputElement).checked } },
                 })}
-                style={{ width: 20, height: 20, accentColor: "#12663D" }}
+                style={{ width: 20, height: 20, accentColor: "var(--color-brand)" }}
               />
               <span style={{ fontWeight: 600 }}>{dia}</span>
             </label>
@@ -127,17 +147,17 @@ export function SettingsView() {
               <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <input
                   class="field"
-                  style={{ width: 84, height: 44, padding: "0 8px", textAlign: "center" }}
+                  style={{ width: 84, height: 48, padding: "0 8px", textAlign: "center" }}
                   value={h.inicio}
                   onInput={(e) => setSettings({
                     ...settings,
                     horarios: { ...settings.horarios, [String(i)]: { ...h, inicio: (e.target as HTMLInputElement).value } },
                   })}
                 />
-                <span style={{ color: "#57534C" }}>às</span>
+                <span style={{ color: "var(--color-text-muted)" }}>às</span>
                 <input
                   class="field"
-                  style={{ width: 84, height: 44, padding: "0 8px", textAlign: "center" }}
+                  style={{ width: 84, height: 48, padding: "0 8px", textAlign: "center" }}
                   value={h.fim}
                   onInput={(e) => setSettings({
                     ...settings,
@@ -146,7 +166,7 @@ export function SettingsView() {
                 />
               </span>
             )}
-          </div>
+          </Card>
         );
       })}
 
@@ -159,25 +179,41 @@ export function SettingsView() {
         />
       </div>
 
-      <h3 style={{ fontSize: 19, margin: "24px 0 12px" }}>Janelas de coleta</h3>
+      <h2 style={{ fontSize: 17, margin: "24px 0 12px" }}>Janelas de coleta</h2>
+      {(settings.janelas_coleta || []).length === 0 && (
+        <p style={{ color: "var(--color-text-muted)", fontSize: 14, marginBottom: 12 }}>
+          Cadastre pelo menos uma janela para as coletas do dia.
+        </p>
+      )}
       {(settings.janelas_coleta || []).map((j, idx) => (
-        <div key={j.id} class="card" style={{ marginBottom: 8 }}>
+        <Card key={j.id}>
           <p style={{ margin: 0, fontWeight: 600 }}>{j.label}</p>
           <p class="font-mono" style={{ margin: "4px 0 0", fontSize: 14 }}>{j.inicio} às {j.fim}</p>
-          <button
-            class="btn-secondary"
-            style={{ height: 40, marginTop: 8 }}
+          <TouchButton
+            variant="secondary"
+            style={{ marginTop: 8 }}
             onClick={() => setSettings({
               ...settings,
               janelas_coleta: settings.janelas_coleta.filter((_, i) => i !== idx),
             })}
           >
             Remover
-          </button>
-        </div>
+          </TouchButton>
+        </Card>
       ))}
+      <Card>
+        <label class="label" htmlFor="jan-label">Nova janela</label>
+        <input id="jan-label" class="field" placeholder="Manhã" value={novaJanela.label} onInput={(e) => setNovaJanela({ ...novaJanela, label: (e.target as HTMLInputElement).value })} />
+        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+          <input class="field" style={{ flex: 1 }} value={novaJanela.inicio} onInput={(e) => setNovaJanela({ ...novaJanela, inicio: (e.target as HTMLInputElement).value })} />
+          <input class="field" style={{ flex: 1 }} value={novaJanela.fim} onInput={(e) => setNovaJanela({ ...novaJanela, fim: (e.target as HTMLInputElement).value })} />
+        </div>
+        <TouchButton variant="secondary" style={{ marginTop: 12 }} onClick={adicionarJanela}>
+          Adicionar janela
+        </TouchButton>
+      </Card>
 
-      <h3 style={{ fontSize: 19, margin: "24px 0 12px" }}>Lembretes e retorno</h3>
+      <h2 style={{ fontSize: 17, margin: "24px 0 12px" }}>Lembretes e retorno</h2>
       <label class="label" htmlFor="cfg-jan">Lembretes antes da coleta (minutos, separados por vírgula)</label>
       <input
         id="cfg-jan" class="field" placeholder="1440, 120"
@@ -196,7 +232,7 @@ export function SettingsView() {
         />
       </div>
 
-      <h3 style={{ fontSize: 19, margin: "24px 0 12px" }}>Sinal via Pix</h3>
+      <h2 style={{ fontSize: 17, margin: "24px 0 12px" }}>Sinal via Pix</h2>
       <label class="label" htmlFor="cfg-sinal-tipo">Tipo de sinal</label>
       <select
         id="cfg-sinal-tipo" class="field"
@@ -218,9 +254,9 @@ export function SettingsView() {
         </div>
       )}
 
-      <button class="btn-primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
+      <TouchButton variant="primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
         {salvando ? "Salvando..." : "Salvar configurações"}
-      </button>
+      </TouchButton>
     </div>
   );
 }

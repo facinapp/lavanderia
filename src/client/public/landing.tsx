@@ -1,4 +1,4 @@
-/** Landing pública do piloto lavanderia — nome e serviços reais do tenant. */
+/** Landing pública — marca, imagem de atmosfera e dados reais da lavanderia. */
 import { useEffect, useState } from "preact/hooks";
 import { formatBRL } from "../../shared/format";
 
@@ -9,15 +9,34 @@ interface Servico {
   cobranca: string;
 }
 
+interface DiaHorario {
+  aberto: boolean;
+  inicio: string;
+  fim: string;
+}
+
+const DIAS = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
 function tenantFromUrl(): string {
   const q = new URLSearchParams(window.location.search).get("tenant");
   return q && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(q) ? q : "";
+}
+
+function resumoHorarios(horarios: Record<string, DiaHorario> | undefined): string {
+  if (!horarios) return "";
+  const abertos = Object.entries(horarios)
+    .filter(([, h]) => h?.aberto)
+    .map(([i, h]) => `${DIAS[Number(i)]} ${h.inicio} às ${h.fim}`);
+  return abertos.slice(0, 3).join(" · ");
 }
 
 export function Landing() {
   const tenantQ = tenantFromUrl();
   const tenantParam = tenantQ ? `?tenant=${tenantQ}` : "";
   const [nome, setNome] = useState("");
+  const [endereco, setEndereco] = useState("");
+  const [whatsapp, setWhatsapp] = useState("");
+  const [horarioTexto, setHorarioTexto] = useState("");
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
@@ -39,6 +58,9 @@ export function Landing() {
         }),
       ]);
       setNome(loja.nome || "Lavanderia");
+      setEndereco(loja.endereco || "");
+      setWhatsapp(loja.whatsapp || "");
+      setHorarioTexto(resumoHorarios(loja.horarios));
       setServicos(svc.servicos || []);
     } catch (e) {
       setErro((e as Error).message);
@@ -54,48 +76,73 @@ export function Landing() {
   const agendarHref = tenantQ ? `/agendar?tenant=${tenantQ}` : "/agendar";
 
   return (
-    <div style={{ maxWidth: 480, margin: "0 auto", minHeight: "100dvh", padding: "20px 20px 40px" }}>
-      <header style={{ padding: "24px 0 8px" }}>
-        <p style={{ margin: 0, fontWeight: 700, fontSize: 32, color: "#12663D", letterSpacing: "-0.02em" }}>facin.app</p>
-      </header>
-      <section style={{ marginTop: 32 }}>
-        <h1 style={{ fontSize: 28, fontWeight: 700, margin: "0 0 12px", lineHeight: 1.25, color: "#181715" }}>
-          {nome || "Lavanderia"}
-        </h1>
-        <p style={{ margin: "0 0 28px", fontSize: 16, color: "#4A4640", lineHeight: 1.5 }}>
-          Pedidos, coleta e entrega no celular. Simples e direto.
-        </p>
-        {carregando && <p style={{ color: "#57534C" }}>Carregando serviços...</p>}
+    <div class="landing-page">
+      <section class="landing-hero" aria-label="Apresentação">
+        <div class="landing-hero-visual" role="img" aria-label="Roupas limpas dobradas e pronta para entrega">
+          <div class="landing-hero-overlay" />
+        </div>
+        <div class="landing-hero-copy">
+          <p class="landing-brand">facin</p>
+          <h1 class="landing-name">{nome || (carregando ? "..." : "Lavanderia")}</h1>
+          <p class="landing-tagline">Coleta e entrega no celular. Pedidos por quilo ou por peça.</p>
+          {(endereco || horarioTexto) && (
+            <div class="landing-meta">
+              {endereco && <p>{endereco}</p>}
+              {horarioTexto && <p>{horarioTexto}</p>}
+              {whatsapp && <p>WhatsApp {whatsapp}</p>}
+            </div>
+          )}
+          <div class="landing-cta">
+            <a href={agendarHref} class="btn-primary" style={{ textDecoration: "none" }}>
+              Pedir coleta
+            </a>
+            <a href="/painel" class="btn-secondary" style={{ textDecoration: "none" }}>
+              Entrar no painel
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section class="landing-body">
+        {carregando && (
+          <div aria-hidden="true">
+            <div class="skeleton-pulse" style={{ height: 56, borderRadius: 12, marginBottom: 12 }} />
+            <div class="skeleton-pulse" style={{ height: 56, borderRadius: 12, marginBottom: 12 }} />
+          </div>
+        )}
         {!carregando && erro && (
           <div style={{ marginBottom: 20 }}>
-            <p style={{ color: "#8B1D1D", background: "#FBE6E4", border: "1px solid #C8524B", borderRadius: 12, padding: 12 }}>
-              {erro}
-            </p>
+            <p class="banner-error">{erro}</p>
             <button class="btn-primary" style={{ marginTop: 12 }} onClick={carregar}>
               Tentar de novo
             </button>
           </div>
         )}
-        {!carregando && !erro && servicos.length > 0 && (
-          <div style={{ marginBottom: 28 }}>
-            {servicos.slice(0, 6).map((s) => (
-              <div key={s.id} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "10px 0", borderBottom: "1px solid #D4CEC2" }}>
-                <span style={{ fontWeight: 500 }}>{s.name}</span>
-                <span class="font-mono">{formatBRL(s.price)} {s.cobranca === "kg" ? "/ kg" : "/ peça"}</span>
+        {!carregando && !erro && (
+          <>
+            <h2 class="landing-section-title">Serviços</h2>
+            {servicos.length === 0 ? (
+              <p style={{ color: "var(--color-text-muted)" }}>
+                Os serviços aparecem aqui quando a lavanderia os cadastrar.
+              </p>
+            ) : (
+              <div class="landing-servicos">
+                {servicos.slice(0, 8).map((s) => (
+                  <div key={s.id} class="landing-servico-row">
+                    <span style={{ fontWeight: 500 }}>{s.name}</span>
+                    <span class="font-mono">
+                      {formatBRL(s.price)} {s.cobranca === "kg" ? "/ kg" : "/ peça"}
+                    </span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
-        <a href={agendarHref} class="btn-primary" style={{ textDecoration: "none", marginBottom: 12 }}>
-          Pedir coleta
-        </a>
-        <a href="/painel" class="btn-secondary" style={{ textDecoration: "none" }}>
-          Entrar no painel
-        </a>
+        <footer class="landing-footer">
+          <a href="/privacidade">Privacidade</a>
+        </footer>
       </section>
-      <footer style={{ marginTop: 48, color: "#57534C", fontSize: 13 }}>
-        <a href="/privacidade" style={{ color: "#57534C" }}>Privacidade</a>
-      </footer>
     </div>
   );
 }
