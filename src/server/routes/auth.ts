@@ -29,6 +29,7 @@ const SLUG_TABLES = [
   "servicos", "clientes", "planos", "planos_clientes", "taxas_bairro",
   "pedidos", "pedido_itens", "lembretes_fila", "mensagens_agendadas",
   "mensagem_envios", "configuracoes", "owner_auth",
+  "facin_plano_tenant", "facin_uso_mensal", "facin_uso_registros",
 ];
 
 async function issueToken(tenant: string): Promise<string> {

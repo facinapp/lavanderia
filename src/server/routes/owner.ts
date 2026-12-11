@@ -17,6 +17,8 @@ import {
 } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente, gerarAvisoPronto } from "../lib/lembretes.ts";
 import { ensureSeeded } from "../seed.ts";
+import { registrarPedidoEntregue, podeCriarPedido, recursoLiberado, ERRO_LIMITE_PAINEL } from "../lib/plano-facin.ts";
+import { PLANO_FACIN } from "../lib/plano-facin-config.ts";
 
 export const ownerRoutes = new Hono();
 
@@ -140,6 +142,9 @@ ownerRoutes.post("/api/owner/pedidos", async (c) => {
     itens?: Array<{ servico_id?: number; quantidade?: number }>;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  if (!(await podeCriarPedido(tenant))) {
+    return c.json({ error: ERRO_LIMITE_PAINEL, codigo: "limite_plano_gratis" }, 403);
+  }
   const result = await createBooking(
     {
       tenant,
@@ -196,6 +201,7 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
       [forma || booking.forma_pagamento || "plano", agora, String(body?.data_entrega ?? ""), String(body?.janela_entrega ?? ""), id, tenant],
     );
     await cancelarFilaPendente(tenant, id);
+    await registrarPedidoEntregue(tenant, id);
   } else if (to === "cancelado") {
     await cancelBooking(tenant, id);
     await cancelarFilaPendente(tenant, id);
@@ -244,7 +250,12 @@ ownerRoutes.post("/api/owner/pedidos/:id/sinal-confirmado", async (c) => {
 
 /* ---------- Cadastros ---------- */
 
-function crud(table: string, cols: string[], required: string[], defaults: Record<string, unknown> = {}) {
+type LimiteCriacao = (tenant: string) => Promise<string | null>;
+
+function crud(
+  table: string, cols: string[], required: string[], defaults: Record<string, unknown> = {},
+  limiteCriacao?: LimiteCriacao,
+) {
   const r = new Hono();
   r.get("/", async (c) => {
     if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
@@ -262,6 +273,10 @@ function crud(table: string, cols: string[], required: string[], defaults: Recor
       if (body[col] === undefined || body[col] === null || String(body[col]).trim() === "") {
         return c.json({ error: `Informe ${col}.` }, 400);
       }
+    }
+    if (limiteCriacao) {
+      const erro = await limiteCriacao(tenant);
+      if (erro) return c.json({ error: erro, codigo: "recurso_plano_pago" }, 403);
     }
     const values = cols.map((col) => body[col] ?? defaults[col] ?? null);
     const res = await run(
@@ -296,7 +311,15 @@ function crud(table: string, cols: string[], required: string[], defaults: Recor
 ownerRoutes.route("/api/owner/clientes", crud("clientes", ["name", "email", "phone", "endereco", "bairro", "nao_receber_whatsapp"], ["name", "phone"], { email: "", endereco: "", bairro: "", nao_receber_whatsapp: 0 }));
 ownerRoutes.route("/api/owner/servicos", crud("servicos", ["name", "description", "price", "cobranca", "ativo"], ["name"], { description: "", price: 0, cobranca: "peca", ativo: 1 }));
 ownerRoutes.route("/api/owner/planos", crud("planos", ["nome", "kg_inclusos", "preco", "validade_dias", "ativo"], ["nome"], { kg_inclusos: 0, preco: 0, validade_dias: 30, ativo: 1 }));
-ownerRoutes.route("/api/owner/taxas-bairro", crud("taxas_bairro", ["bairro", "taxa"], ["bairro"], { taxa: 0 }));
+async function limiteTaxasBairro(tenant: string): Promise<string | null> {
+  if (await recursoLiberado(tenant, "janelas_taxas_sem_limite")) return null;
+  const limite = PLANO_FACIN.gratis.limiteTaxasBairro;
+  const row = await get<{ count: number }>("SELECT COUNT(*) as count FROM taxas_bairro WHERE tenant_id = ?", [tenant]);
+  if (Number(row?.count ?? 0) < limite) return null;
+  return `O plano grátis aceita até ${limite} bairros com taxa. Edite um bairro existente ou fale com o suporte facin sobre o plano pago.`;
+}
+
+ownerRoutes.route("/api/owner/taxas-bairro", crud("taxas_bairro", ["bairro", "taxa"], ["bairro"], { taxa: 0 }, limiteTaxasBairro));
 
 /* ---------- Planos do cliente ---------- */
 

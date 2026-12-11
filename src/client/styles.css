@@ -470,3 +470,53 @@ body {
 .mais-item.is-danger {
   color: var(--color-error-text);
 }
+
+.plano-faixa {
+  color: var(--color-warn-text);
+  background: var(--color-warn-bg);
+  border: 1px solid var(--color-warn-border);
+  border-radius: 12px;
+  padding: 12px;
+  margin: 0 0 12px;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.plano-faixa.is-alerta {
+  color: var(--color-error-text);
+  background: var(--color-error-bg);
+  border-color: var(--color-error-border);
+}
+.plano-faixa-link {
+  width: auto;
+  padding: 0;
+  min-height: 40px;
+  color: inherit;
+  text-decoration: underline;
+}
+.plano-barra {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-subtle);
+  margin-top: 12px;
+  overflow: hidden;
+}
+.plano-barra-uso {
+  height: 100%;
+  background: var(--color-brand);
+  border-radius: 999px;
+}
+.plano-barra-uso.is-alerta { background: var(--color-error-border); }
+.plano-lista {
+  list-style: disc;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+.marca-facin {
+  margin: 24px 0 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}

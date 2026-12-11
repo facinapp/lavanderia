@@ -14,6 +14,7 @@ import { getBookingByIdentifier, listBookingsForCliente, listPedidoItens } from 
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente } from "../lib/lembretes.ts";
 import { digitsOnly, isValidPhoneBR } from "../../shared/format.ts";
 import { ensureSeeded } from "../seed.ts";
+import { marcaFacinVisivel, podeCriarPedido, ERRO_LIMITE_PUBLICO } from "../lib/plano-facin.ts";
 
 export const publicRoutes = new Hono();
 
@@ -38,6 +39,7 @@ publicRoutes.get("/api/public/loja", async (c) => {
     pix: {
       configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
     },
+    marca_facin: await marcaFacinVisivel(tenant),
   });
 });
 
@@ -80,6 +82,9 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
     itens?: Array<{ servico_id?: number; quantidade?: number }>;
   } | null;
   if (!body) return c.json({ error: "Dados inválidos." }, 400);
+  if (!(await podeCriarPedido(tenant))) {
+    return c.json({ error: ERRO_LIMITE_PUBLICO, codigo: "lavanderia_sem_novos_pedidos" }, 403);
+  }
   const itens = (body.itens ?? []).map((i) => ({
     servicoId: Number(i.servico_id ?? 0),
     quantidade: Number(i.quantidade ?? 0),

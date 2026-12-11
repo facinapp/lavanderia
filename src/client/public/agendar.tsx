@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { DateInput, parseDateInput, formatDateInput } from "../components/date-input";
 import type { JanelaColeta, Servico } from "../api";
 import { formatBRL, formatISODateBR, formatPhoneBR, isValidPhoneBR } from "../../shared/format";
+import { MarcaFacin, CabecalhoFacin } from "./marca-facin";
 
 function tenantFromUrl(): string {
   const q = new URLSearchParams(window.location.search).get("tenant");
@@ -45,6 +46,7 @@ export function Agendar() {
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
   const [enviando, setEnviando] = useState(false);
+  const [marca, setMarca] = useState(false);
   const [resultado, setResultado] = useState<null | {
     identifier: string; total: number; sinal_valor: number; data_coleta: string; janela_coleta: string;
   }>(null);
@@ -67,6 +69,7 @@ export function Agendar() {
         throw new Error("Esta lavanderia não foi encontrada.");
       }
       setLojaNome(loja.nome || "Lavanderia");
+      setMarca(loja.marca_facin !== false);
       setTenantConfirmado(loja.tenant || tenantQ || "default");
       setJanelas(loja.janelas_coleta || []);
       if ((loja.janelas_coleta || [])[0]) setJanelaColeta(loja.janelas_coleta[0].id);
@@ -160,7 +163,7 @@ export function Agendar() {
     const janelaLabel = janelas.find((j) => j.id === resultado.janela_coleta);
     return (
       <div style={{ maxWidth: 480, margin: "0 auto", padding: 20, minHeight: "100dvh" }}>
-        <p style={{ fontWeight: 700, fontSize: 24, color: "#12663D", margin: "12px 0" }}>facin.app</p>
+        <CabecalhoFacin visivel={marca} />
         <h1 style={{ fontSize: 24, margin: "16px 0 8px" }}>Pedido recebido</h1>
         <p style={{ color: "#4A4640", lineHeight: 1.5 }}>
           Pedido <strong>{resultado.identifier}</strong> na {lojaNome}.
@@ -214,13 +217,14 @@ export function Agendar() {
         <a href={tenantQ ? `/p/${tenantQ}` : "/"} class="btn-secondary" style={{ textDecoration: "none", marginTop: 24 }}>
           Voltar
         </a>
+        <MarcaFacin visivel={marca} />
       </div>
     );
   }
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", padding: "20px 20px 40px", minHeight: "100dvh" }}>
-      <p style={{ fontWeight: 700, fontSize: 24, color: "#12663D", margin: "12px 0" }}>facin.app</p>
+      <CabecalhoFacin visivel={marca} />
       <h1 style={{ fontSize: 24, margin: "8px 0 4px" }}>Pedir coleta</h1>
       <p style={{ color: "#57534C", margin: "0 0 20px", fontSize: 14 }}>
         Passo {passo} de 3 · {lojaNome}
@@ -340,6 +344,7 @@ export function Agendar() {
           </div>
         </div>
       )}
+      <MarcaFacin visivel={marca} />
     </div>
   );
 }
