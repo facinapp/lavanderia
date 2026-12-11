@@ -1,6 +1,7 @@
 /** Landing pública — marca, imagem de atmosfera e dados reais da lavanderia. */
 import { useEffect, useState } from "preact/hooks";
 import { formatBRL } from "../../shared/format";
+import { MarcaFacin } from "./marca-facin";
 
 interface Servico {
   id: number;
@@ -40,6 +41,7 @@ export function Landing() {
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
+  const [marca, setMarca] = useState(false);
 
   async function carregar() {
     setErro("");
@@ -58,6 +60,7 @@ export function Landing() {
         }),
       ]);
       setNome(loja.nome || "Lavanderia");
+      setMarca(loja.marca_facin !== false);
       setEndereco(loja.endereco || "");
       setWhatsapp(loja.whatsapp || "");
       setHorarioTexto(resumoHorarios(loja.horarios));
@@ -82,7 +85,7 @@ export function Landing() {
           <div class="landing-hero-overlay" />
         </div>
         <div class="landing-hero-copy">
-          <p class="landing-brand">facin</p>
+          {marca && <p class="landing-brand">facin</p>}
           <h1 class="landing-name">{nome || (carregando ? "..." : "Lavanderia")}</h1>
           <p class="landing-tagline">Coleta e entrega no celular. Pedidos por quilo ou por peça.</p>
           {(endereco || horarioTexto) && (
@@ -139,6 +142,7 @@ export function Landing() {
             )}
           </>
         )}
+        <MarcaFacin visivel={marca} />
         <footer class="landing-footer">
           <a href="/privacidade">Privacidade</a>
         </footer>

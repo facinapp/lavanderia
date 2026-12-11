@@ -1,6 +1,7 @@
 /** Página pública /p/<slug> — serviços e preços da lavanderia. */
 import { useEffect, useState } from "preact/hooks";
 import { formatBRL } from "../../shared/format";
+import { MarcaFacin, CabecalhoFacin } from "./marca-facin";
 
 interface Servico {
   id: number;
@@ -21,6 +22,7 @@ export function Vitrine() {
   const [servicos, setServicos] = useState<Servico[]>([]);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
+  const [marca, setMarca] = useState(false);
 
   async function carregar() {
     setErro("");
@@ -38,6 +40,7 @@ export function Vitrine() {
         throw new Error("Esta lavanderia não foi encontrada.");
       }
       setNome(loja.nome || slug);
+      setMarca(loja.marca_facin !== false);
       setServicos(svc.servicos || []);
     } catch (e) {
       setErro((e as Error).message);
@@ -52,7 +55,7 @@ export function Vitrine() {
 
   return (
     <div style={{ maxWidth: 480, margin: "0 auto", minHeight: "100dvh", padding: "20px 20px 40px" }}>
-      <p style={{ margin: "12px 0 0", fontWeight: 700, fontSize: 24, color: "#12663D" }}>facin.app</p>
+      <CabecalhoFacin visivel={marca} margin="12px 0 0" />
       <h1 style={{ fontSize: 24, fontWeight: 600, margin: "20px 0 8px" }}>{nome || slug}</h1>
       <p style={{ margin: "0 0 24px", color: "#4A4640" }}>Serviços e preços desta lavanderia.</p>
       {carregando && <p style={{ color: "#57534C" }}>Carregando...</p>}
@@ -87,6 +90,7 @@ export function Vitrine() {
           Pedir coleta
         </a>
       )}
+      <MarcaFacin visivel={marca} />
     </div>
   );
 }

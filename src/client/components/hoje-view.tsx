@@ -34,11 +34,42 @@ type RetornoItem = {
   whatsapp_link: string;
 };
 
+type PlanoVencendoItem = {
+  plano_cliente_id: number;
+  cliente_name: string;
+  plano_nome: string;
+  saldo_kg: number;
+  valido_ate: string;
+  whatsapp_link: string;
+};
+
+type RetornoResposta = {
+  lista: RetornoItem[];
+  lista_completa?: boolean;
+  ocultos?: number;
+  planos_vencendo?: PlanoVencendoItem[];
+};
+
+function LinkWhatsApp(props: { href: string; children: string }) {
+  return (
+    <a
+      class="btn-secondary"
+      style={{ textDecoration: "none", minHeight: 48, marginTop: 8, display: "inline-flex", alignItems: "center", padding: "0 16px" }}
+      href={props.href}
+      target="_blank"
+      rel="noreferrer"
+    >
+      {props.children}
+    </a>
+  );
+}
+
 export function HojeView() {
   const [data, setData] = useState(hojeISO());
   const [resumo, setResumo] = useState<ResumoDia | null>(null);
   const [fila, setFila] = useState<FilaItem[]>([]);
   const [retorno, setRetorno] = useState<RetornoItem[]>([]);
+  const [retornoInfo, setRetornoInfo] = useState<RetornoResposta | null>(null);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
   const [forma, setForma] = useState<Record<number, string>>({});
@@ -51,8 +82,9 @@ export function HojeView() {
       setResumo(r);
       const f = await api<{ fila: FilaItem[] }>("GET", "/api/lembretes");
       setFila(f.fila);
-      const ret = await api<{ lista: RetornoItem[] }>("GET", "/api/retencao/retorno");
+      const ret = await api<RetornoResposta>("GET", "/api/retencao/retorno");
       setRetorno(ret.lista);
+      setRetornoInfo(ret);
     } catch (e) {
       setResumo(null);
       setErro((e as Error).message || "Não foi possível carregar o dia.");
@@ -250,26 +282,29 @@ export function HojeView() {
                 <p style={{ margin: "4px 0", fontSize: 13, color: "var(--color-text-muted)" }}>
                   {r.dias_sem_visita} dias sem pedido
                 </p>
-                {r.whatsapp_link && (
-                  <a
-                    class="btn-secondary"
-                    style={{
-                      textDecoration: "none",
-                      minHeight: 48,
-                      marginTop: 8,
-                      display: "inline-flex",
-                      alignItems: "center",
-                      padding: "0 16px",
-                    }}
-                    href={r.whatsapp_link}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Avisar no WhatsApp
-                  </a>
-                )}
+                {r.whatsapp_link && <LinkWhatsApp href={r.whatsapp_link}>Avisar no WhatsApp</LinkWhatsApp>}
               </Card>
             ))
+          )}
+          {(retornoInfo?.ocultos ?? 0) > 0 && (
+            <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--color-text-muted)" }}>
+              Mais {retornoInfo!.ocultos} {retornoInfo!.ocultos === 1 ? "cliente" : "clientes"} na lista completa do plano pago do facin.
+            </p>
+          )}
+
+          {retornoInfo?.lista_completa && (retornoInfo.planos_vencendo?.length ?? 0) > 0 && (
+            <>
+              <h2 style={{ fontSize: 19, margin: "20px 0 12px" }}>Plano por kg vencendo</h2>
+              {retornoInfo.planos_vencendo!.map((p) => (
+                <Card key={p.plano_cliente_id}>
+                  <p style={{ margin: 0, fontWeight: 600 }}>{p.cliente_name}</p>
+                  <p style={{ margin: "4px 0", fontSize: 13, color: "var(--color-text-muted)" }}>
+                    {p.plano_nome} · {String(Math.round(p.saldo_kg * 10) / 10).replace(".", ",")} kg de saldo · vale até {p.valido_ate.split("-").reverse().join("/")}
+                  </p>
+                  {p.whatsapp_link && <LinkWhatsApp href={p.whatsapp_link}>Lembrar da renovação</LinkWhatsApp>}
+                </Card>
+              ))}
+            </>
           )}
         </>
       )}

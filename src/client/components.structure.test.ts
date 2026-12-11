@@ -22,6 +22,8 @@ const TELAS: Array<{ file: string; exportName: string }> = [
   { file: "components/messages-view.tsx", exportName: "MessagesView" },
   { file: "components/settings-view.tsx", exportName: "SettingsView" },
   { file: "components/login-view.tsx", exportName: "LoginView" },
+  { file: "components/relatorios-view.tsx", exportName: "RelatoriosView" },
+  { file: "components/plano-facin.tsx", exportName: "PlanoFacinView" },
   { file: "components/ui.tsx", exportName: "EmptyState" },
 ];
 
@@ -67,8 +69,22 @@ test("client: menu Mais lista todos os módulos com nome próprio", () => {
     "Taxas por bairro",
     "Lembretes",
     "Mensagens",
+    "Relatórios",
+    "Plano do facin",
     "Ajustes",
   ]) {
     assert.ok(src.includes(`"${label}"`) || src.includes(`'${label}'`), `menu Mais deve ter "${label}"`);
+  }
+});
+
+test("client: páginas públicas mostram a linha do facin só quando a loja pede (plano grátis)", () => {
+  const marca = readFileSync(join(root, "public/marca-facin.tsx"), "utf8");
+  assert.match(marca, /Coleta pedida com o facin/);
+  assert.match(marca, /if \(!props\.visivel\) return null/);
+  for (const file of ["public/vitrine.tsx", "public/agendar.tsx"]) {
+    const src = readFileSync(join(root, file), "utf8");
+    assert.match(src, /marca_facin/, `${file} deve ler marca_facin da loja`);
+    assert.match(src, /<MarcaFacin visivel=\{marca\} \/>/, `${file} deve renderizar a linha do facin`);
+    assert.doesNotMatch(src, />facin\.app</, `${file} não deve fixar a marca no cabeçalho`);
   }
 });

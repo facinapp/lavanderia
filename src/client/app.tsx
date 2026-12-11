@@ -12,6 +12,8 @@ import { CaixaView } from "./components/caixa-view";
 import { LembretesView } from "./components/lembretes-view";
 import { MessagesView } from "./components/messages-view";
 import { SettingsView } from "./components/settings-view";
+import { RelatoriosView } from "./components/relatorios-view";
+import { PlanoFacinView, PlanoFacinBanner, usePlanoFacin } from "./components/plano-facin";
 import { ErrorRetry } from "./components/ui";
 
 export type Tela =
@@ -24,6 +26,8 @@ export type Tela =
   | "taxas"
   | "lembretes"
   | "mensagens"
+  | "relatorios"
+  | "plano_facin"
   | "ajustes";
 
 const NAV_PRINCIPAL: Array<{ id: Tela; label: string }> = [
@@ -43,6 +47,8 @@ const MAIS_ITENS: Array<{ id: Tela; label: string }> = [
   { id: "taxas", label: "Taxas por bairro" },
   { id: "lembretes", label: "Lembretes" },
   { id: "mensagens", label: "Mensagens" },
+  { id: "relatorios", label: "Relatórios" },
+  { id: "plano_facin", label: "Plano do facin" },
   { id: "ajustes", label: "Ajustes" },
 ];
 
@@ -53,6 +59,7 @@ export function App() {
   const [tela, setTela] = useState<Tela>("hoje");
   const [maisAberto, setMaisAberto] = useState(false);
   const [nomeNegocio, setNomeNegocio] = useState("");
+  const plano = usePlanoFacin(logado ? tela : null);
 
   function checarSessao() {
     setErroSessao("");
@@ -125,15 +132,18 @@ export function App() {
       </header>
 
       <main>
+        {tela !== "plano_facin" && <PlanoFacinBanner plano={plano} onVerPlano={() => irPara("plano_facin")} />}
         {tela === "hoje" && <HojeView />}
         {tela === "pedidos" && <PedidosView />}
         {tela === "clientes" && <ClientesView />}
-        {tela === "caixa" && <CaixaView />}
+        {tela === "caixa" && <CaixaView plano={plano} />}
         {tela === "servicos" && <ServicosView />}
         {tela === "planos" && <PlanosView />}
         {tela === "taxas" && <TaxasView />}
         {tela === "lembretes" && <LembretesView />}
         {tela === "mensagens" && <MessagesView />}
+        {tela === "relatorios" && <RelatoriosView plano={plano} />}
+        {tela === "plano_facin" && <PlanoFacinView />}
         {tela === "ajustes" && <SettingsView />}
       </main>
 

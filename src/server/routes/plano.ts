@@ -1,5 +1,5 @@
 /**
- * Plano do facin — rotas do dono (uso do mês, relatórios e caixa por
+ * Plano do facin: rotas do dono (uso do mês, relatórios e caixa por
  * período) e a rota de suporte que registra a ativação manual.
  *
  * Nada aqui cobra: não existe gateway, Pix automático nem webhook. O plano
@@ -44,6 +44,7 @@ planoRoutes.get("/api/owner/plano", async (c) => {
     ...estado,
     proposta: PLANO_FACIN.proposta,
     carencia_horas: PLANO_FACIN.carenciaHoras,
+    usuarios_inclusos_pago: PLANO_FACIN.pago.usuariosPainelInclusos,
   });
 });
 

@@ -280,3 +280,37 @@ test("plano facin: marca do facin aparece no grátis e some no pago", async () =
   const pago = await req(`/api/public/loja?tenant=${a.tenant}`);
   assert.equal(pago.body.marca_facin, false);
 });
+
+test("plano facin: Hora de voltar mostra parte da lista no grátis e tudo no pago, com plano por kg vencendo", async () => {
+  const { req, cadastro, sqlite } = setup();
+  const a = await cadastro("retorno");
+  await req("/api/owner/plano", undefined, a.auth);
+  const antigo = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+  const total = PLANO_FACIN.gratis.horaDeVoltarVisiveis + 2;
+  for (let i = 0; i < total; i++) {
+    const cli = sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, ?, ?)")
+      .run(a.tenant, `Cliente ${i}`, `8198888000${i}`);
+    sqlite.prepare(
+      "INSERT INTO pedidos (tenant_id, identifier, cliente_id, status, data_coleta, entregue_em) VALUES (?, ?, ?, 'entregue', ?, ?)",
+    ).run(a.tenant, `OLD-${i}`, Number(cli.lastInsertRowid), antigo, `${antigo} 10:00:00`);
+  }
+  const plano = sqlite.prepare("SELECT id FROM planos WHERE tenant_id = ? LIMIT 1").get(a.tenant) as { id: number } | undefined;
+  const planoId = plano?.id ?? Number(sqlite.prepare("INSERT INTO planos (tenant_id, nome, kg_inclusos, preco) VALUES (?, 'Plano 20 kg', 20, 120)").run(a.tenant).lastInsertRowid);
+  const cliPlano = sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, 'Dona Plano', '81977776666')").run(a.tenant);
+  const vence = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+  sqlite.prepare("INSERT INTO planos_clientes (tenant_id, cliente_id, plano_id, saldo_kg, valido_ate) VALUES (?, ?, ?, 6, ?)")
+    .run(a.tenant, Number(cliPlano.lastInsertRowid), planoId, vence);
+
+  const gratis = await req("/api/retencao/retorno", undefined, a.auth);
+  assert.equal(gratis.body.lista.length, PLANO_FACIN.gratis.horaDeVoltarVisiveis);
+  assert.equal(gratis.body.ocultos, 2);
+  assert.equal(gratis.body.lista_completa, false);
+  assert.deepEqual(gratis.body.planos_vencendo, []);
+
+  await definirPlanoManual(a.tenant, "pago", { registradoPor: "teste" });
+  const pago = await req("/api/retencao/retorno", undefined, a.auth);
+  assert.equal(pago.body.lista.length, total);
+  assert.equal(pago.body.ocultos, 0);
+  assert.equal(pago.body.planos_vencendo.length, 1);
+  assert.match(pago.body.planos_vencendo[0].whatsapp_link, /^https:\/\/wa\.me\//);
+});
