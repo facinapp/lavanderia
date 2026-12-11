@@ -71,6 +71,22 @@ export function roupaProntaMessage(opts: {
   );
 }
 
+/** Aviso de plano por kg vencendo ou com saldo acabando (renovação manual). */
+export function planoVencendoMessage(opts: {
+  shopName: string;
+  clientName: string;
+  planoNome: string;
+  saldoKg: number;
+  validoAteBR: string;
+}): string {
+  const saldo = Math.max(0, Math.round(opts.saldoKg * 10) / 10);
+  return (
+    `Oi, ${primeiroNome(opts.clientName)}! Aqui é da ${opts.shopName}. Seu ${opts.planoNome} ` +
+    `vale até ${opts.validoAteBR} e ainda tem ${String(saldo).replace(".", ",")} kg. ` +
+    `Quer que a gente já deixe a renovação separada para você?`
+  );
+}
+
 /** Mensagem de RETORNO para quem não manda roupa há um tempo. */
 export function retornoMessage(opts: {
   shopName: string;

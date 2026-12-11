@@ -199,3 +199,33 @@ CREATE TABLE IF NOT EXISTS mensagem_envios (
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_mensagem_envios_tenant ON mensagem_envios(tenant_id, mensagem_id);
+-- Plano do facin por tenant (a lavanderia usando o facin). Versionado em
+-- migrations/0001_facin_plano_e_uso.sql. Não confundir com `planos` e
+-- `planos_clientes`, que são os planos por kg vendidos aos clientes.
+CREATE TABLE IF NOT EXISTS facin_plano_tenant (
+  tenant_id TEXT PRIMARY KEY,
+  plano TEXT NOT NULL DEFAULT 'gratis' CHECK (plano IN ('gratis', 'pago')),
+  ativado_em TEXT NOT NULL DEFAULT '',
+  origem TEXT NOT NULL DEFAULT 'manual',
+  registrado_por TEXT NOT NULL DEFAULT '',
+  observacao TEXT NOT NULL DEFAULT '',
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS facin_uso_mensal (
+  tenant_id TEXT NOT NULL,
+  metrica TEXT NOT NULL,
+  mes TEXT NOT NULL,
+  quantidade INTEGER NOT NULL DEFAULT 0,
+  carencia_inicio TEXT NOT NULL DEFAULT '',
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (tenant_id, metrica, mes)
+);
+CREATE TABLE IF NOT EXISTS facin_uso_registros (
+  tenant_id TEXT NOT NULL,
+  metrica TEXT NOT NULL,
+  registro_id INTEGER NOT NULL,
+  mes TEXT NOT NULL,
+  contado_em TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, metrica, registro_id)
+);
+CREATE INDEX IF NOT EXISTS idx_facin_uso_registros_mes ON facin_uso_registros(tenant_id, metrica, mes);

@@ -8,6 +8,8 @@ import {
   getSettings, saveSettings, defaultSettings, parseHorarios,
   parseLembreteJanelas, parseSinalTipo, parseJanelasColeta, DIAS_SEMANA,
 } from "../lib/settings.ts";
+import { recursoLiberado } from "../lib/plano-facin.ts";
+import { PLANO_FACIN } from "../lib/plano-facin-config.ts";
 
 export const settingsRoutes = new Hono();
 
@@ -60,6 +62,14 @@ settingsRoutes.put("/api/settings", async (c) => {
   if (body.janelas_coleta !== undefined) {
     const parsed = parseJanelasColeta(body.janelas_coleta);
     if (!parsed) return c.json({ error: "Janelas de coleta inválidas." }, 400);
+    const limite = PLANO_FACIN.gratis.limiteJanelasColeta;
+    const cresceu = parsed.length > current.janelas_coleta.length;
+    if (cresceu && parsed.length > limite && !(await recursoLiberado(tenant, "janelas_taxas_sem_limite"))) {
+      return c.json({
+        error: `O plano grátis aceita até ${limite} janelas de coleta. Ajuste uma janela existente ou fale com o suporte facin sobre o plano pago.`,
+        codigo: "recurso_plano_pago",
+      }, 403);
+    }
     next.janelas_coleta = parsed;
   }
   await saveSettings(tenant, next);

@@ -10,6 +10,7 @@ import { settingsRoutes } from "./routes/settings.ts";
 import { lembretesRoutes } from "./routes/lembretes.ts";
 import { retencaoRoutes } from "./routes/retencao.ts";
 import { mensagensRoutes } from "./routes/mensagens.ts";
+import { planoRoutes } from "./routes/plano.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 
 export type Env = {
@@ -25,6 +26,7 @@ export type Env = {
     FACIN_JWT_SECRET?: string;
     CF_ACCESS_TEAM_DOMAIN?: string;
     CF_ACCESS_AUD?: string;
+    FACIN_SUPORTE_TOKEN?: string;
   };
   Variables: {
     tenantId: string;
@@ -42,6 +44,7 @@ const ABERTO = [
   "/api/owner/login",
   "/api/owner/setup",
   "/api/owner/status",
+  "/api/suporte/plano",
 ];
 
 export function createApp(): Hono<Env> {
@@ -93,6 +96,7 @@ export function createApp(): Hono<Env> {
   app.route("/", lembretesRoutes);
   app.route("/", retencaoRoutes);
   app.route("/", mensagensRoutes);
+  app.route("/", planoRoutes);
 
   return app;
 }
