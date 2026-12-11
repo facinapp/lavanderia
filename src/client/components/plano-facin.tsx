@@ -52,6 +52,11 @@ function fimCarencia(fimUTC: string): string {
   });
 }
 
+function dataBR(utc: string): string {
+  const d = new Date(`${utc.replace(" ", "T")}Z`);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
+}
+
 export function usePlanoFacin(dep: unknown) {
   const [plano, setPlano] = useState<PlanoFacinInfo | null>(null);
   useEffect(() => {
@@ -117,7 +122,6 @@ export function RecursoPagoBloco(props: { titulo: string; children: ComponentChi
 }
 
 function rotuloEstado(e: EstadoUso): string {
-  if (e === "ilimitado") return "Plano pago ativo";
   if (e === "carencia") return "Limite atingido, em carência";
   if (e === "bloqueado") return "Pedidos novos pausados";
   if (e === "perto_do_teto") return "Perto do limite";
@@ -151,7 +155,7 @@ export function PlanoFacinView() {
 
       <Card>
         <p style={{ margin: 0, fontSize: 13, color: "var(--color-text-muted)" }}>
-          {gratis ? "Plano grátis" : "Plano pago"} · {rotuloEstado(plano.estado)}
+          {gratis ? `Plano grátis · ${rotuloEstado(plano.estado)}` : `Plano pago${plano.ativado_em ? ` · ativado em ${dataBR(plano.ativado_em)}` : ""}`}
         </p>
         <p class="font-mono" style={{ fontSize: 32, fontWeight: 700, margin: "8px 0 4px" }}>
           {plano.uso}{plano.teto !== null ? ` de ${plano.teto}` : ""}

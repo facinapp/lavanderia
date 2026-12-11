@@ -157,9 +157,11 @@ export function CaixaView(props: { plano?: PlanoFacinInfo | null }) {
         </Card>
       )}
 
-      <h2 style={{ fontSize: 19, margin: "24px 0 12px" }}>Fechamento por período</h2>
       {props.plano?.plano === "pago" ? (
-        <FechamentoPeriodo />
+        <>
+          <h2 style={{ fontSize: 19, margin: "24px 0 12px" }}>Fechamento por período</h2>
+          <FechamentoPeriodo />
+        </>
       ) : (
         <RecursoPagoBloco titulo="Fechamento por período">
           Some o caixa de uma semana ou do mês, separado por forma de pagamento, com entregas pagas e planos por kg vendidos.

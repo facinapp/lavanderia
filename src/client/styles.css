@@ -507,6 +507,7 @@ body {
 }
 .plano-barra-uso.is-alerta { background: var(--color-error-border); }
 .plano-lista {
+  list-style: disc;
   margin: 0;
   padding-left: 18px;
   font-size: 14px;
