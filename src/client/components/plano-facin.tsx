@@ -10,6 +10,7 @@ import type { ComponentChildren } from "preact";
 import { api } from "../api";
 import { formatBRL } from "../../shared/format";
 import { ScreenTitle, Card, SkeletonList, ErrorRetry } from "./ui";
+import { AssinarThelinkpays, useThelinkpays } from "./assinar-thelinkpays";
 
 export type EstadoUso = "livre" | "perto_do_teto" | "carencia" | "bloqueado" | "ilimitado";
 
@@ -129,6 +130,7 @@ function rotuloEstado(e: EstadoUso): string {
 }
 
 export function PlanoFacinView() {
+  const tlp = useThelinkpays();
   const [plano, setPlano] = useState<PlanoFacinInfo | null>(null);
   const [erro, setErro] = useState("");
 
@@ -199,6 +201,8 @@ export function PlanoFacinView() {
             <li>Páginas da lavanderia sem a marca do facin</li>
             <li>Janelas de coleta e taxas por bairro sem limite</li>
           </ul>
+<AssinarThelinkpays estado={tlp} />
+          {!tlp?.ligado && (<>
           {plano.proposta && (
             <p style={{ margin: "12px 0 0", fontSize: 14, color: "var(--color-text-muted)", lineHeight: 1.45 }}>
               Valor em estudo: {formatBRL(plano.proposta.planoPagoMensal)} por mês, ou{" "}
@@ -207,6 +211,7 @@ export function PlanoFacinView() {
               Nada é cobrado pelo painel: a ativação é feita com o suporte facin.
             </p>
           )}
+          </>)}
         </Card>
       ) : (
         <Card>
