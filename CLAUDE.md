@@ -10,7 +10,7 @@ npm test         # node --test com SQLite em memória; 68 testes, ~2,5 s
 npm run build    # vite build, gera dist/ em ~1 s
 ```
 
-Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (imports com `.ts`, `node:sqlite` sem tipos), então não serve de verificação. A prova de que uma mudança funciona é `npm test` e `npm run build` passando. O CI (`.github/workflows/ci.yml`) roda só `npm test` em todo PR; o build não está coberto, rode à mão.
+Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (imports com `.ts`, `node:sqlite` sem tipos), então não serve de verificação. A prova de que uma mudança funciona é `npm test` e `npm run build` passando. O CI (`.github/workflows/ci.yml`) roda `npm ci`, `npm test` e `npm run build` em todo PR.
 
 ## Mapa
 
@@ -22,7 +22,7 @@ Não existe lint nem typecheck: `npx tsc --noEmit` falha no código atual (impor
 - `src/client/`: painel em Preact e Tailwind 4. `public/` são as telas sem login (landing, `/agendar`, vitrine `/p/<slug>`).
 - `src/shared/`: código usado pelos dois lados.
 
-Não há código morto em `src/`. São sobras do projeto de origem ("Studio OS") e não descrevem este app: o `README.md` até a seção "License" (fala de Express, Docker, Stripe e Mindbody, que não existem aqui; só a seção final "Plano pago pelo thelinkpays" vale), `.github/FUNDING.yml` e os modelos de issue. Os workflows `ci.yml` e `guards.yml` também vieram de lá e usam actions e pacotes de terceiros (`Booyaka101/*`, `npm-script-lens`); eles rodam de verdade, então não mexa sem pedido.
+Não há código morto em `src/`. São sobras do projeto de origem ("Studio OS") e não descrevem este app: o `README.md` até a seção "License" (fala de Express, Docker, Stripe e Mindbody, que não existem aqui; só a seção final "Plano pago pelo thelinkpays" vale) e, em `.github/`, o `FUNDING.yml` e os modelos de issue.
 
 ## Regras que não podem quebrar
 
