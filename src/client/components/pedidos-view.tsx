@@ -117,6 +117,19 @@ export function PedidosView() {
     }
   }
 
+  // Pedido da vitrine não gasta o plano sozinho: a dona confere o cliente e aplica.
+  async function usarPlano(id: number) {
+    setErro("");
+    setOk("");
+    try {
+      const r = await api<{ total: number; saldo_debitado_kg: number }>("POST", `/api/owner/pedidos/${id}/usar-plano`);
+      setOk(`Plano aplicado: ${r.saldo_debitado_kg} kg. Novo total ${formatBRL(r.total)}.`);
+      await carregar();
+    } catch (e) {
+      setErro((e as Error).message);
+    }
+  }
+
   function acoesDoPedido(b: Pedido): Array<{ label: string; status: string }> {
     if (b.status === "recebido") {
       return [
@@ -313,6 +326,19 @@ export function PedidosView() {
                 <p class="font-mono" style={{ margin: "0 0 10px", fontSize: 14 }}>
                   <strong>Total:</strong> {formatBRL(b.total)}
                 </p>
+                {b.observacoes && (
+                  <p style={{ margin: "0 0 10px", fontSize: 14, whiteSpace: "pre-line" }}>
+                    <strong>Observações:</strong> {b.observacoes}
+                  </p>
+                )}
+                {b.credito_origem !== "plano" && b.peso_kg > 0 && b.status !== "entregue" && b.status !== "cancelado" && (
+                  <TouchButton
+                    style={{ width: "auto", padding: "0 12px", marginBottom: 10 }}
+                    onClick={() => usarPlano(b.id)}
+                  >
+                    Usar plano do cliente
+                  </TouchButton>
+                )}
 
                 {b.status === "pronto" && (
                   <select
