@@ -15,6 +15,7 @@ import {
   estadoPlano, definirPlanoManual, recursoLiberado, ERRO_RECURSO_PAGO,
 } from "../lib/plano-facin.ts";
 import { PLANO_FACIN, type PlanoFacin } from "../lib/plano-facin-config.ts";
+import { LIMITE_IP, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
 
 export const planoRoutes = new Hono();
 
@@ -173,6 +174,9 @@ const TENANT_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 planoRoutes.post("/api/suporte/plano", async (c) => {
   const segredo = String(c.env?.FACIN_SUPORTE_TOKEN ?? "");
   const enviado = c.req.header("x-facin-suporte") ?? "";
+  // Limite por IP: o segredo não pode ser testado em rajada.
+  const espera = await tentar([[`suporte:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   if (!segredo || !mesmoTexto(enviado, segredo)) return c.json({ error: "Acesso negado." }, 403);
   const body = await c.req.json().catch(() => null) as {
     tenant_id?: string; plano?: string; registrado_por?: string; observacao?: string;

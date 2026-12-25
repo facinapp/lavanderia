@@ -25,12 +25,12 @@
  */
 import { Hono } from "hono";
 import { get, run } from "../db.ts";
-import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
-import { signOwnerToken, hashPin, verifyPin, hashLegado } from "../core/cripto.ts";
+import { tenantId, slugifyTenant, isValidTenantSlug, DEFAULT_TENANT } from "../lib/tenancy.ts";
+import { signOwnerToken, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import { verificarIdTokenGoogle } from "../core/google.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, segundosBloqueado,
-  registrarTentativa, limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, tentar,
+  limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { ensureOwnerAuthSecret, requireOwner } from "../lib/auth.ts";
 import { obterPlanoTenant } from "../lib/plano-facin.ts";
@@ -46,42 +46,79 @@ async function issueToken(tenant: string): Promise<string> {
   return signOwnerToken(secret, tenant, 24 * 60 * 60);
 }
 
-async function findOrCreateTenantForEmail(
-  email: string, nomeLavanderia: string, googleSub?: string,
-): Promise<{ tenant: string; created: boolean }> {
-  const existing = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenant_contas WHERE email = ?", [email],
-  ).catch(() => null);
-  if (existing?.tenant_id) {
-    if (googleSub) {
-      await run(
-        "UPDATE tenant_contas SET google_sub = ? WHERE email = ?", [googleSub, email],
-      );
-    }
-    await ensureOwnerAuthSecret(existing.tenant_id);
-    return { tenant: existing.tenant_id, created: false };
+/**
+ * Todas as tabelas com `tenant_id`. A troca de endereço move todas, e um
+ * endereço só está livre quando nenhuma delas tem linha dele.
+ */
+const TABELAS_DO_TENANT = [
+  "tenant_contas", "owner_auth", "configuracoes",
+  "servicos", "clientes", "planos", "planos_clientes", "taxas_bairro",
+  "pedidos", "pedido_itens", "lembretes_fila", "mensagens_agendadas",
+  "mensagem_envios", "facin_plano_tenant", "facin_uso_mensal", "facin_uso_registros",
+];
+
+/**
+ * O endereço está em uso? "ocupado" quando existe linha em `tenants` OU em
+ * qualquer tabela do tenant: uma lavanderia antiga (setup de PIN antigo,
+ * modo piloto) tem `owner_auth`, clientes e pedidos sem ter linha em
+ * `tenants`, e não pode ser tomada nem apagada por quem chega depois.
+ * "solto" quando a única linha é o plano grátis criado sozinho por uma
+ * sincronização (`facin_plano_tenant`), que pode ser descartado.
+ */
+async function situacaoDoEndereco(slug: string): Promise<"livre" | "solto" | "ocupado"> {
+  if (slug === DEFAULT_TENANT) return "ocupado";
+  const temLinha = async (sql: string): Promise<boolean> =>
+    Boolean(await get<{ x: number }>(sql, [slug]));
+  if (await temLinha("SELECT 1 AS x FROM tenants WHERE tenant_id = ? LIMIT 1")) return "ocupado";
+  for (const tabela of TABELAS_DO_TENANT.filter((t) => t !== "facin_plano_tenant")) {
+    if (await temLinha(`SELECT 1 AS x FROM ${tabela} WHERE tenant_id = ? LIMIT 1`)) return "ocupado";
   }
+  if (await temLinha("SELECT 1 AS x FROM facin_plano_tenant WHERE tenant_id = ? AND (plano <> 'gratis' OR registrado_por <> '') LIMIT 1")) {
+    return "ocupado";
+  }
+  if (await temLinha("SELECT 1 AS x FROM facin_plano_tenant WHERE tenant_id = ? LIMIT 1")) return "solto";
+  return "livre";
+}
+
+class EnderecoOcupado extends Error {}
+
+/**
+ * Cria a lavanderia de um e-mail novo, num endereço que ninguém usa. O
+ * segredo do token é sempre novo: nunca reaproveita o `owner_auth` de
+ * outra lavanderia (isso daria a quem se cadastra os dados dela).
+ */
+async function criarTenantParaEmail(
+  email: string, nomeLavanderia: string, googleSub?: string,
+): Promise<{ tenant: string; secret: string }> {
   let slug = slugifyTenant(nomeLavanderia) || slugifyTenant(email.split("@")[0]);
-  if (!isValidTenantSlug(slug)) slug = `lavanderia-${Date.now().toString(36)}`;
+  if (!isValidTenantSlug(`${slug}-2`)) slug = `lavanderia-${Date.now().toString(36)}`;
   let candidate = slug;
   let n = 2;
-  while (await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [candidate]).catch(() => null)) {
+  while (!isValidTenantSlug(candidate) || (await situacaoDoEndereco(candidate)) !== "livre") {
     candidate = `${slug}-${n++}`;
   }
-  await run("INSERT INTO tenants (tenant_id, nome, whatsapp) VALUES (?, ?, '')", [candidate, nomeLavanderia]);
+  const secret = generateJwtSecret();
+  const tenantNovo = await run("INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp, conta_id) VALUES (?, ?, '', ?)",
+    [candidate, nomeLavanderia, crypto.randomUUID()]);
+  if (!tenantNovo.changes) throw new EnderecoOcupado();
+  const acesso = await run(
+    "INSERT OR IGNORE INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)", [candidate, secret],
+  );
+  if (!acesso.changes) {
+    await run("DELETE FROM tenants WHERE tenant_id = ? AND slug_trocado_em = ''", [candidate]);
+    throw new EnderecoOcupado();
+  }
   await run(
     "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash, google_sub) VALUES (?, ?, ?, '', ?)",
     [candidate, email, nomeLavanderia, googleSub ?? ""],
   );
-  await ensureOwnerAuthSecret(candidate);
   await seedTenant(candidate);
-  return { tenant: candidate, created: true };
+  return { tenant: candidate, secret };
 }
 
+const ERRO_ENDERECO_OCUPADO = "Este endereço já está em uso. Tente de novo com outro nome.";
+
 authRoutes.post("/api/auth/cadastro", async (c) => {
-  const chaveIp = `comecar:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; nome_estudio?: string; nome_lavanderia?: string;
   } | null;
@@ -91,16 +128,25 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
   if (nomeLavanderia.length < 2) return c.json({ error: "Informe o nome da lavanderia." }, 400);
+  // Conta antes de criar (e antes de responder se o e-mail já tem conta):
+  // uma rajada em paralelo não passa do limite.
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const dupe = await get<{ email: string }>(
     "SELECT email FROM tenant_contas WHERE email = ?", [email],
-  ).catch(() => null);
+  );
   if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
-  const { tenant } = await findOrCreateTenantForEmail(email, nomeLavanderia);
+  let criado: { tenant: string; secret: string };
+  try {
+    criado = await criarTenantParaEmail(email, nomeLavanderia);
+  } catch (e) {
+    if (e instanceof EnderecoOcupado) return c.json({ error: ERRO_ENDERECO_OCUPADO }, 409);
+    throw e;
+  }
   const senhaHash = await hashPin(senha);
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [senhaHash, email]);
-  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
-  const token = await issueToken(tenant);
-  return c.json({ ok: true, token, tenant }, 201);
+  const token = await signOwnerToken(criado.secret, criado.tenant, 24 * 60 * 60);
+  return c.json({ ok: true, token, tenant: criado.tenant }, 201);
 });
 
 authRoutes.post("/api/auth/login", async (c) => {
@@ -108,18 +154,17 @@ authRoutes.post("/api/auth/login", async (c) => {
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
   if (!EMAIL_RE.test(email) || !senha) return c.json({ error: "E-mail ou senha inválidos." }, 400);
-  const chaves = [`senha:${email}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `senha:${email}`;
+  // Conta a tentativa ANTES de conferir a senha (core/limite.ts `tentar`).
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const conta = await get<{ tenant_id: string; senha_hash: string }>(
     "SELECT tenant_id, senha_hash FROM tenant_contas WHERE email = ?", [email],
-  ).catch(() => null);
+  );
   if (!conta || !conta.senha_hash || !(await verifyPin(senha, conta.senha_hash))) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
     return c.json({ error: "E-mail ou senha incorretos." }, 401);
   }
-  await limparTentativas(chaves[0]);
+  await limparTentativas(chaveConta);
   if (hashLegado(conta.senha_hash)) {
     await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [await hashPin(senha), email]);
   }
@@ -135,38 +180,52 @@ authRoutes.post("/api/auth/google", async (c) => {
   const body = await c.req.json().catch(() => null) as { id_token?: string; nome_estudio?: string; nome_lavanderia?: string } | null;
   const claims = await verificarIdTokenGoogle(clientId, String(body?.id_token ?? ""));
   if (!claims) return c.json({ error: "Não consegui confirmar sua conta Google — tente de novo." }, 401);
-  const conta = await get<{ tenant_id: string; email: string }>(
-    "SELECT tenant_id, email FROM tenant_contas WHERE google_sub = ? OR email = ?", [claims.sub, claims.email],
-  ).catch(() => null);
-  if (conta) {
-    await run("UPDATE tenant_contas SET google_sub = ? WHERE email = ? AND (google_sub = '' OR google_sub IS NULL)", [claims.sub, conta.email]);
-    const token = await issueToken(conta.tenant_id);
-    return c.json({ ok: true, token, tenant: conta.tenant_id });
+  // Só o google_sub liga o Google a uma conta. Pelo e-mail, não: o cadastro
+  // por e-mail e senha não confirma o e-mail, então quem cadastrou
+  // vitima@gmail.com antes continuaria entrando com a senha dele na conta
+  // que a vítima passaria a usar.
+  const porSub = claims.sub
+    ? await get<{ tenant_id: string }>(
+      "SELECT tenant_id FROM tenant_contas WHERE google_sub = ? AND google_sub <> ''", [claims.sub],
+    )
+    : null;
+  if (porSub) {
+    const token = await issueToken(porSub.tenant_id);
+    return c.json({ ok: true, token, tenant: porSub.tenant_id });
+  }
+  const porEmail = await get<{ senha_hash: string }>(
+    "SELECT senha_hash FROM tenant_contas WHERE email = ?", [claims.email],
+  );
+  if (porEmail) {
+    return c.json({
+      error: porEmail.senha_hash
+        ? "Este e-mail já tem conta com senha. Entre com e-mail e senha."
+        : "Este e-mail já tem conta. Fale com o suporte facin para entrar.",
+      codigo: "entrar_com_senha",
+    }, 409);
   }
   // Primeira entrada pelo Google cria a lavanderia: conta como cadastro.
-  const chaveIp = `comecar:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const nomeLavanderia = String(body?.nome_lavanderia ?? body?.nome_estudio ?? claims.nome ?? "").trim() || "Minha lavanderia";
-  const { tenant, created } = await findOrCreateTenantForEmail(claims.email, nomeLavanderia, claims.sub);
-  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
-  const token = await issueToken(tenant);
-  return c.json({ ok: true, token, tenant, created }, created ? 201 : 200);
+  let criado: { tenant: string; secret: string };
+  try {
+    criado = await criarTenantParaEmail(claims.email, nomeLavanderia, claims.sub);
+  } catch (e) {
+    if (e instanceof EnderecoOcupado) return c.json({ error: ERRO_ENDERECO_OCUPADO }, 409);
+    throw e;
+  }
+  const token = await signOwnerToken(criado.secret, criado.tenant, 24 * 60 * 60);
+  return c.json({ ok: true, token, tenant: criado.tenant, created: true }, 201);
 });
 
 /**
  * Troca o endereço (slug) da lavanderia. Uma vez só, e antes do plano pago:
- * depois disso o endereço já está em cartão, anúncio e na conta do
- * thelinkpays (que é o tenant_id), e quem troca é o suporte. Move TODAS as
- * tabelas do tenant, inclusive plano, uso do mês e configurações.
+ * depois disso o endereço já está em cartão e anúncio, e quem troca é o
+ * suporte. Move TODAS as tabelas do tenant, inclusive plano, uso do mês e
+ * configurações. O endereço novo tem de estar livre em TODAS as tabelas:
+ * nunca apaga nada de uma lavanderia que já usa o endereço (409).
  */
-const TABELAS_DO_TENANT = [
-  "tenant_contas", "owner_auth", "configuracoes",
-  "servicos", "clientes", "planos", "planos_clientes", "taxas_bairro",
-  "pedidos", "pedido_itens", "lembretes_fila", "mensagens_agendadas",
-  "mensagem_envios", "facin_plano_tenant", "facin_uso_mensal", "facin_uso_registros",
-];
-
 authRoutes.post("/api/auth/slug", async (c) => {
   const tenant = tenantId(c);
   if (!(await requireOwner(c as never))) return c.json({ error: "Login necessário." }, 401);
@@ -183,16 +242,12 @@ authRoutes.post("/api/auth/slug", async (c) => {
   if ((await obterPlanoTenant(tenant)).plano === "pago") {
     return c.json({ error: "Com o plano pago ativo, a troca de endereço é feita pelo suporte." }, 403);
   }
-  const taken = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenants WHERE tenant_id = ?", [slug],
-  ).catch(() => null);
-  if (taken) return c.json({ error: "Este endereço já está em uso." }, 409);
-  // Linhas soltas do endereço novo (ex.: plano lido por uma visita à
-  // vitrine com ?tenant=) bateriam na chave primária no meio da troca.
-  // Pedidos públicos com ?tenant=<endereço livre> também deixam linhas
-  // soltas; elas não podem cair dentro da lavanderia que assume o endereço.
-  for (const table of TABELAS_DO_TENANT.filter((t) => t !== "tenant_contas")) {
-    await run(`DELETE FROM ${table} WHERE tenant_id = ?`, [slug]);
+  const situacao = await situacaoDoEndereco(slug);
+  if (situacao === "ocupado") return c.json({ error: "Este endereço já está em uso." }, 409);
+  if (situacao === "solto") {
+    // Só o plano grátis criado sozinho, sem nenhum outro dado: pode sair
+    // para não bater na chave primária no meio da troca.
+    await run("DELETE FROM facin_plano_tenant WHERE tenant_id = ? AND plano = 'gratis' AND registrado_por = ''", [slug]);
   }
   await run("UPDATE tenants SET tenant_id = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
   for (const table of TABELAS_DO_TENANT) {

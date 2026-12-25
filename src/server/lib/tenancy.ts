@@ -96,6 +96,12 @@ export function slugifyTenant(nome: string): string {
   return slug;
 }
 
+/** Endereços que nenhuma lavanderia pode pegar (rotas e nomes da facin). */
+const RESERVADOS = new Set([
+  DEFAULT_TENANT, "admin", "api", "app", "suporte", "facin", "painel", "agendar",
+  "p", "www", "login", "cadastro", "comecar", "privacidade", "static", "assets",
+]);
+
 export function isValidTenantSlug(slug: string): boolean {
-  return TENANT_RE.test(slug ?? "") && slug !== "default";
+  return TENANT_RE.test(slug ?? "") && !RESERVADOS.has(slug);
 }

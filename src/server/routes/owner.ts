@@ -10,11 +10,10 @@ import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, ipDoPedido, segundosBloqueado, registrarTentativa,
-  limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, nomeDaLoja } from "../lib/settings.ts";
-import { createBooking, cancelBooking } from "../lib/create-booking.ts";
+import { createBooking, cancelBooking, usarPlanoNoPedido } from "../lib/create-booking.ts";
 import {
   getBooking, listBookingsForDate, listPedidoItens, caixaDoDia, resumoDoDia, canTransition,
 } from "../lib/bookings.ts";
@@ -66,16 +65,14 @@ ownerRoutes.post("/api/owner/setup", async (c) => {
 ownerRoutes.post("/api/owner/login", async (c) => {
   const tenant = tenantId(c);
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
-  const chaves = [`pin:${tenant}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `pin:${tenant}`;
+  // Conta a tentativa ANTES de conferir o PIN, numa instrução só do D1:
+  // uma rajada de PINs em paralelo não passa do limite.
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await loginOwnerPin(c, tenant, String(body?.pin ?? ""));
-  if (!result.ok) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
-    return c.json({ error: result.error }, 401);
-  }
-  await limparTentativas(chaves[0]);
+  if (!result.ok) return c.json({ error: result.error }, 401);
+  await limparTentativas(chaveConta);
   return c.json({ ok: true, token: result.token, tenant });
 });
 
@@ -252,6 +249,16 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
   }
   const updated = await getBooking(tenant, id);
   return c.json({ ok: true, booking: updated });
+});
+
+// Pedido da vitrine não gasta o plano sozinho (o telefone não prova quem
+// pede): o dono confere e aplica o plano do cliente aqui.
+ownerRoutes.post("/api/owner/pedidos/:id/usar-plano", async (c) => {
+  if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
+  const tenant = tenantId(c);
+  const result = await usarPlanoNoPedido(tenant, Number(c.req.param("id")));
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  return c.json({ ok: true, total: result.total, saldo_debitado_kg: result.saldoDebitadoKg });
 });
 
 ownerRoutes.post("/api/owner/pedidos/:id/sinal-confirmado", async (c) => {

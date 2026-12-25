@@ -72,7 +72,8 @@ test("API: pedido público cria PED-N com itens e total", async () => {
   assert.equal(body.sinal_valor, 0);
   assert.equal(body.pix_payload, "");
   assert.equal(body.credito_origem, "avulso");
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
+  assert.match(String(body.codigo), /^[A-Z2-9]{8}$/);
+  const meus = await req(`/api/public/meus-pedidos?telefone=(81) 99999-8888&codigo=${body.codigo}`);
   assert.equal(meus.body.pedidos.length, 1);
   assert.equal(meus.body.pedidos[0].identifier, "PED-1");
 });

@@ -87,7 +87,7 @@ test("fluxo: público do tenant lista só os itens dele e confirma contra o tena
 
   const cancel = await req(`/api/public/pedidos/${ok.body.identifier}/cancelar?tenant=${a.body.tenant}`, {
     method: "POST",
-    body: JSON.stringify({ telefone: "(81) 98888-7777" }),
+    body: JSON.stringify({ telefone: "(81) 98888-7777", codigo: ok.body.codigo }),
   });
   assert.equal(cancel.res.status, 200);
 

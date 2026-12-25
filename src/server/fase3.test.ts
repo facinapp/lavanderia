@@ -84,7 +84,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
   }, { ...auth(token), "x-facin-tenant": tenant });
   assert.equal(slug.res.status, 200);
   assert.equal(slug.body.tenant, "lava-bv");
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-1111&tenant=lava-bv");
+  const meus = await req(`/api/public/meus-pedidos?telefone=(81) 99999-1111&codigo=${booked.body.codigo}&tenant=lava-bv`);
   assert.equal(meus.body.pedidos.length, 1);
   assert.equal(meus.body.pedidos[0].identifier, "PED-1");
   const stale = await req("/api/auth/slug", {
@@ -134,9 +134,15 @@ test("fase3: plano mensal debita kg e cancelamento devolve o peso", async () => 
     }),
   });
   assert.equal(comPlano.res.status, 201);
-  assert.equal(comPlano.body.credito_origem, "plano");
-  assert.equal(comPlano.body.saldo_debitado_kg, 3);
-  assert.equal(comPlano.body.total, 8); // só a taxa do bairro Pina
+  // Pedido da vitrine não gasta o plano sozinho: o dono aplica no painel.
+  assert.equal(comPlano.body.credito_origem, "avulso");
+  assert.equal(comPlano.body.saldo_debitado_kg, 0);
+  const usar = await req(`/api/owner/pedidos/${comPlano.body.booking.id}/usar-plano`, { method: "POST" });
+  assert.equal(usar.res.status, 200, JSON.stringify(usar.body));
+  assert.equal(usar.body.saldo_debitado_kg, 3);
+  assert.equal(usar.body.total, 8); // só a taxa do bairro Pina
+  const deNovo = await req(`/api/owner/pedidos/${comPlano.body.booking.id}/usar-plano`, { method: "POST" });
+  assert.equal(deNovo.res.status, 400, "o mesmo pedido não gasta o plano duas vezes");
   const planos = await req(`/api/owner/clientes/${clienteId}/planos`);
   assert.equal(planos.body.planos[0].saldo_kg, 7);
   const cancel = await req(`/api/owner/pedidos/${comPlano.body.booking.id}/status`, {
@@ -164,8 +170,8 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
     method: "POST",
     body: JSON.stringify({ plano_id: 1, forma_pagamento: "pix" }),
   });
-  // Força saldo baixo: debita 8 kg via update simulado — vende e cria pedido de 3 kg com saldo 10, depois outro de 5 kg
-  await req("/api/public/pedidos", {
+  // Força saldo baixo: pedido de 8 kg com o plano aplicado pelo dono, depois outro de 5 kg
+  const oito = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
       nome: "Cliente Parcial", telefone: "(81) 99999-3333",
@@ -174,7 +180,8 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
       itens: [{ servico_id: 1, quantidade: 8 }],
     }),
   });
-  const parcial = await req("/api/public/pedidos", {
+  assert.equal((await req(`/api/owner/pedidos/${oito.body.booking.id}/usar-plano`, { method: "POST" })).res.status, 200);
+  const publico = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
       nome: "Cliente Parcial", telefone: "(81) 99999-3333",
@@ -183,7 +190,9 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
       itens: [{ servico_id: 1, quantidade: 5 }],
     }),
   });
-  assert.equal(parcial.res.status, 201);
+  assert.equal(publico.res.status, 201);
+  const parcial = await req(`/api/owner/pedidos/${publico.body.booking.id}/usar-plano`, { method: "POST" });
+  assert.equal(parcial.res.status, 200);
   assert.equal(parcial.body.saldo_debitado_kg, 2);
   // 3 kg cobrados (5-2) × 19 = 57 + taxa Centro 10 = 67
   assert.equal(parcial.body.total, 57 + 10);

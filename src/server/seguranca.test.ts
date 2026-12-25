@@ -210,7 +210,7 @@ test("isolamento: cliente de outra lavanderia no corpo é recusado e nomes alhei
   assert.ok(!JSON.stringify(detalhe.body).includes("Serviço Secreto B"), "serviço de outra lavanderia vazou");
 });
 
-test("público: meus pedidos pelo telefone não devolve endereço, nome, observações nem valores", async () => {
+test("público: consultar e cancelar exigem o código do pedido E o telefone; só o telefone não lista nada", async () => {
   const { req } = setup();
   const loja = await criarLavanderia(req, "Lavanderia Privada");
   const svc = await servicoPorPeca(req, loja.tenant);
@@ -219,18 +219,30 @@ test("público: meus pedidos pelo telefone não devolve endereço, nome, observa
     endereco: "Rua Escondida, 42", bairro: "Bairro Sigiloso", observacoes: "portão azul, cachorro bravo",
   }));
   assert.equal(r.status, 201, JSON.stringify(r.body));
-  const meus = await req("GET", `/api/public/meus-pedidos?telefone=81988887777&tenant=${loja.tenant}`);
+  const codigo = String(r.body.codigo);
+  assert.match(codigo, /^[A-Z2-9]{8}$/);
+  // Só o telefone: nada (antes devolvia o PED-N, que bastava para cancelar).
+  const soTelefone = await req("GET", `/api/public/meus-pedidos?telefone=81988887777&tenant=${loja.tenant}`);
+  assert.equal(soTelefone.status, 400);
+  assert.equal(soTelefone.body.pedidos, undefined);
+  const codigoErrado = await req("GET", `/api/public/meus-pedidos?telefone=81988887777&codigo=ABCDEFGH&tenant=${loja.tenant}`);
+  assert.deepEqual(codigoErrado.body.pedidos, []);
+  const outroTelefone = await req("GET", `/api/public/meus-pedidos?telefone=81977770000&codigo=${codigo}&tenant=${loja.tenant}`);
+  assert.deepEqual(outroTelefone.body.pedidos, []);
+  const meus = await req("GET", `/api/public/meus-pedidos?telefone=81988887777&codigo=${codigo.toLowerCase()}&tenant=${loja.tenant}`);
   assert.equal(meus.status, 200);
   assert.equal(meus.body.pedidos.length, 1);
   const texto = JSON.stringify(meus.body);
-  for (const proibido of ["Escondida", "Sigiloso", "Maria Sigilo", "81988887777", "portão", "observacoes", "total", "sinal_pix", "endereco"]) {
+  for (const proibido of ["Escondida", "Sigiloso", "Maria Sigilo", "81988887777", "portão", "observacoes", "total", "sinal_pix", "endereco", codigo]) {
     assert.ok(!texto.includes(proibido), `vazou ${proibido}`);
   }
   assert.equal(meus.body.pedidos[0].identifier, r.body.identifier);
-  // Cancelar exige o número do pedido E o telefone.
-  const outroTel = await req("POST", `/api/public/pedidos/${r.body.identifier}/cancelar?tenant=${loja.tenant}`, { telefone: "(81) 97777-0000" });
+  // Cancelar: número + telefone não basta; precisa do código.
+  const semCodigo = await req("POST", `/api/public/pedidos/${r.body.identifier}/cancelar?tenant=${loja.tenant}`, { telefone: "(81) 98888-7777" });
+  assert.equal(semCodigo.status, 400);
+  const outroTel = await req("POST", `/api/public/pedidos/${r.body.identifier}/cancelar?tenant=${loja.tenant}`, { telefone: "(81) 97777-0000", codigo });
   assert.equal(outroTel.status, 404);
-  const ok = await req("POST", `/api/public/pedidos/${r.body.identifier}/cancelar?tenant=${loja.tenant}`, { telefone: "(81) 98888-7777" });
+  const ok = await req("POST", `/api/public/pedidos/${r.body.identifier}/cancelar?tenant=${loja.tenant}`, { telefone: "(81) 98888-7777", codigo });
   assert.equal(ok.status, 200);
 });
 
@@ -310,12 +322,11 @@ test("endereço: troca uma vez só, leva plano, uso e pedidos junto, e não troc
   }
   const entregue = await req("PATCH", `/api/owner/pedidos/${id}/status`, { status: "entregue", forma_pagamento: "pix" }, loja.auth);
   assert.equal(entregue.status, 200, JSON.stringify(entregue.body));
-  // Visitas e pedidos públicos com ?tenant=<endereço livre> deixam linhas
-  // soltas: não podem quebrar a troca nem cair dentro da lavanderia.
-  await req("GET", "/api/public/loja?tenant=endereco-novo");
-  sqlite.prepare("INSERT INTO facin_uso_mensal (tenant_id, metrica, mes, quantidade) VALUES ('endereco-novo', 'pedidos_entregues', strftime('%Y-%m', 'now'), 7)").run();
-  sqlite.prepare("INSERT INTO configuracoes (tenant_id, nome) VALUES ('endereco-novo', 'Intrusa')").run();
-  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES ('endereco-novo', 'Cliente Intrusa', '81911112222')").run();
+  // A vitrine de um endereço que não existe responde 404 e não cria nada.
+  assert.equal((await req("GET", "/api/public/loja?tenant=endereco-novo")).status, 404);
+  // Única linha solta que pode existir: o plano grátis criado sozinho por
+  // uma sincronização. Ela sai; qualquer outra linha deixa o endereço ocupado.
+  sqlite.prepare("INSERT INTO facin_plano_tenant (tenant_id) VALUES ('endereco-novo')").run();
   const troca = await req("POST", "/api/auth/slug", { slug: "endereco-novo" }, loja.auth);
   assert.equal(troca.status, 200, JSON.stringify(troca.body));
   for (const tabela of ["facin_uso_mensal", "facin_uso_registros", "pedidos", "pedido_itens", "owner_auth", "configuracoes", "tenant_contas"]) {
@@ -324,8 +335,6 @@ test("endereço: troca uma vez só, leva plano, uso e pedidos junto, e não troc
   }
   const uso = sqlite.prepare("SELECT SUM(quantidade) as quantidade FROM facin_uso_mensal WHERE tenant_id = 'endereco-novo'").get() as { quantidade: number };
   assert.equal(uso.quantidade, 1);
-  const intrusa = sqlite.prepare("SELECT COUNT(*) as n FROM clientes WHERE tenant_id = 'endereco-novo' AND name = 'Cliente Intrusa'").get() as { n: number };
-  assert.equal(intrusa.n, 0, "linha solta do endereço novo caiu dentro da lavanderia");
   const nome = sqlite.prepare("SELECT nome FROM configuracoes WHERE tenant_id = 'endereco-novo'").get() as { nome: string };
   assert.equal(nome.nome, "Lavanderia Endereço");
   const novoAuth = { authorization: `Bearer ${troca.body.token}`, "x-facin-tenant": "endereco-novo" };
@@ -337,4 +346,221 @@ test("endereço: troca uma vez só, leva plano, uso e pedidos junto, e não troc
   await req("POST", "/api/suporte/plano", { tenant_id: paga.tenant, plano: "pago", registrado_por: "suporte" }, { "x-facin-suporte": "segredo-do-suporte" });
   const noPago = await req("POST", "/api/auth/slug", { slug: "pago-novo" }, paga.auth);
   assert.equal(noPago.status, 403);
+});
+
+/* ---------- Rodada 2 (revisão independente) ---------- */
+
+/** Lavanderia antiga (setup de PIN antigo / modo piloto): dados e owner_auth, sem linha em tenants. */
+function criarLavanderiaOrfa(sqlite: ReturnType<typeof setup>["sqlite"], tenant: string) {
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, 'x', ?)").run(tenant, `segredo-${tenant}`);
+  sqlite.prepare("INSERT INTO clientes (tenant_id, name, phone) VALUES (?, 'Cliente do Legado', '81922223333')").run(tenant);
+  const cli = sqlite.prepare("SELECT id FROM clientes WHERE tenant_id = ?").get(tenant) as { id: number };
+  sqlite.prepare("INSERT INTO pedidos (tenant_id, identifier, cliente_id) VALUES (?, 'PED-900', ?)").run(tenant, cli.id);
+}
+
+function contar(sqlite: ReturnType<typeof setup>["sqlite"], tabela: string, tenant: string): number {
+  return (sqlite.prepare(`SELECT COUNT(*) AS n FROM ${tabela} WHERE tenant_id = ?`).get(tenant) as { n: number }).n;
+}
+
+test("B1: troca de endereço para o de uma lavanderia órfã dá 409 e não apaga nada", async () => {
+  const { req, sqlite } = setup();
+  criarLavanderiaOrfa(sqlite, "legado");
+  const loja = await criarLavanderia(req, "Lavanderia Nova");
+  const troca = await req("POST", "/api/auth/slug", { slug: "legado" }, loja.auth);
+  assert.equal(troca.status, 409, JSON.stringify(troca.body));
+  assert.equal(contar(sqlite, "clientes", "legado"), 1);
+  assert.equal(contar(sqlite, "pedidos", "legado"), 1);
+  assert.equal(contar(sqlite, "owner_auth", "legado"), 1);
+  const segredo = sqlite.prepare("SELECT jwt_secret FROM owner_auth WHERE tenant_id = 'legado'").get() as { jwt_secret: string };
+  assert.equal(segredo.jwt_secret, "segredo-legado");
+  // A loja nova não perdeu a troca (pode tentar outro endereço).
+  assert.equal(contar(sqlite, "tenants", loja.tenant), 1);
+  // Só configurações já bastam para o endereço estar em uso.
+  sqlite.prepare("INSERT INTO configuracoes (tenant_id, nome) VALUES ('so-ajustes', 'Antiga')").run();
+  assert.equal((await req("POST", "/api/auth/slug", { slug: "so-ajustes" }, loja.auth)).status, 409);
+  assert.equal(contar(sqlite, "configuracoes", "so-ajustes"), 1);
+  // Endereço reservado.
+  assert.equal((await req("POST", "/api/auth/slug", { slug: "admin" }, loja.auth)).status, 400);
+});
+
+test("B1: cadastro com o nome de uma lavanderia órfã não entra nos dados dela", async () => {
+  const { req, sqlite } = setup();
+  criarLavanderiaOrfa(sqlite, "legado");
+  const r = await req("POST", "/api/auth/cadastro", { email: "nova@x.com", senha: "senha123", nome_lavanderia: "Legado" }, { "cf-connecting-ip": "198.51.100.200" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.notEqual(r.body.tenant, "legado");
+  const segredo = sqlite.prepare("SELECT jwt_secret FROM owner_auth WHERE tenant_id = 'legado'").get() as { jwt_secret: string };
+  assert.equal(segredo.jwt_secret, "segredo-legado", "o cadastro mexeu no acesso do legado");
+  const contasDoLegado = sqlite.prepare("SELECT COUNT(*) AS n FROM tenant_contas WHERE tenant_id = 'legado'").get() as { n: number };
+  assert.equal(contasDoLegado.n, 0);
+  // O token novo não abre o legado.
+  const cruzado = await req("GET", "/api/owner/clientes", undefined, { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": "legado" });
+  assert.equal(cruzado.status, 401);
+  const dela = await req("GET", "/api/owner/clientes", undefined, { authorization: `Bearer ${r.body.token}`, "x-facin-tenant": r.body.tenant });
+  assert.ok(!JSON.stringify(dela.body).includes("Cliente do Legado"));
+  // Nome reservado também vira outro endereço.
+  const admin = await req("POST", "/api/auth/cadastro", { email: "admin@x.com", senha: "senha123", nome_lavanderia: "Admin" }, { "cf-connecting-ip": "198.51.100.201" });
+  assert.equal(admin.status, 201);
+  assert.notEqual(admin.body.tenant, "admin");
+});
+
+test("B1: a migração cria a linha em tenants das lavanderias órfãs", async () => {
+  const { sqlite } = setup();
+  criarLavanderiaOrfa(sqlite, "legado");
+  sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES ('default', 'x', 'y')").run();
+  const { readFileSync } = await import("node:fs");
+  const sql = readFileSync(new URL("../../migrations/0002_seguranca.sql", import.meta.url), "utf8");
+  const inicio = sql.indexOf("INSERT OR IGNORE INTO tenants");
+  sqlite.exec(sql.slice(inicio));
+  const row = sqlite.prepare("SELECT conta_id FROM tenants WHERE tenant_id = 'legado'").get() as { conta_id: string } | undefined;
+  assert.ok(row, "legado continua sem linha em tenants");
+  assert.equal(row!.conta_id, "legado", "a assinatura antiga é a do tenant_id");
+  assert.equal(contar(sqlite, "tenants", "default"), 0);
+});
+
+test("limite: 30 PINs errados em paralelo, no máximo 5 passam do limite", async () => {
+  const { req } = setup();
+  assert.equal((await req("POST", "/api/owner/setup", { pin: "2468" })).status, 200);
+  const respostas = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    req("POST", "/api/owner/login", { pin: String(1000 + i) }, { "cf-connecting-ip": `203.0.113.${100 + i}` })));
+  const passaram = respostas.filter((r) => r.status !== 429).length;
+  assert.ok(passaram <= 5, `${passaram} tentativas conferidas`);
+  const loja = await criarLavanderia(req, "Lavanderia Rajada");
+  const senhas = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    req("POST", "/api/auth/login", { email: loja.email, senha: `errada${i}` }, { "cf-connecting-ip": `203.0.114.${i}` })));
+  assert.ok(senhas.filter((r) => r.status !== 429).length <= 5);
+  const cadastros = await Promise.all(Array.from({ length: 20 }, (_, i) =>
+    req("POST", "/api/auth/cadastro", { email: `rajada${i}@x.com`, senha: "senha123", nome_lavanderia: `Rajada ${i}` }, { "cf-connecting-ip": "203.0.115.1" })));
+  assert.ok(cadastros.filter((r) => r.status === 201).length <= 5);
+});
+
+test("google: e-mail com conta de senha e sem google_sub dá 409, sem token e sem vincular", async (t) => {
+  const original = globalThis.fetch;
+  let conta = { sub: "google-sub-vitima", email: "" };
+  globalThis.fetch = (async () => new Response(JSON.stringify({
+    aud: "cliente.apps.googleusercontent.com", iss: "accounts.google.com", email_verified: "true",
+    exp: String(Math.floor(Date.now() / 1000) + 600), email: conta.email, sub: conta.sub, name: "Vítima",
+  }), { status: 200 })) as typeof fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const { req, sqlite } = setup({ GOOGLE_CLIENT_ID: "cliente.apps.googleusercontent.com" });
+  // Alguém cadastrou antes o e-mail da vítima, com a senha dele.
+  const pre = await criarLavanderia(req, "Lavanderia Armadilha");
+  conta = { sub: "google-sub-vitima", email: pre.email };
+  const r = await req("POST", "/api/auth/google", { id_token: "token-do-google" });
+  assert.equal(r.status, 409);
+  assert.equal(r.body.token, undefined);
+  const row = sqlite.prepare("SELECT google_sub FROM tenant_contas WHERE email = ?").get(pre.email) as { google_sub: string };
+  assert.equal(row.google_sub, "", "o Google foi ligado pelo e-mail");
+  // E-mail novo: cria a lavanderia; a segunda entrada acha pelo google_sub.
+  conta = { sub: "google-sub-nova", email: "nova.google@x.com" };
+  const primeira = await req("POST", "/api/auth/google", { id_token: "token-do-google" }, { "cf-connecting-ip": "198.51.100.150" });
+  assert.equal(primeira.status, 201, JSON.stringify(primeira.body));
+  const segunda = await req("POST", "/api/auth/google", { id_token: "token-do-google" });
+  assert.equal(segunda.status, 200);
+  assert.equal(segunda.body.tenant, primeira.body.tenant);
+});
+
+test("público: lavanderia que não existe dá 404 e não cria nada", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLavanderia(req, "Lavanderia Real");
+  const svc = await servicoPorPeca(req, loja.tenant);
+  for (const path of ["/api/public/loja", "/api/public/servicos", "/api/public/planos", "/api/public/taxas-bairro"]) {
+    assert.equal((await req("GET", `${path}?tenant=fantasma`)).status, 404, path);
+  }
+  const r = await req("POST", "/api/public/pedidos?tenant=fantasma", pedido(svc));
+  assert.equal(r.status, 404);
+  for (const tabela of ["clientes", "pedidos", "facin_plano_tenant", "facin_uso_mensal", "lembretes_fila"]) {
+    assert.equal(contar(sqlite, tabela, "fantasma"), 0, tabela);
+  }
+  // O piloto `default` continua aberto.
+  assert.equal((await req("GET", "/api/public/loja")).status, 200);
+});
+
+test("público: 10 pedidos por hora por IP em cada lavanderia, também em rajada; teto de itens", async () => {
+  const { req } = setup();
+  const loja = await criarLavanderia(req, "Lavanderia Cheia");
+  const svc = await servicoPorPeca(req, loja.tenant);
+  const ip = { "cf-connecting-ip": "203.0.113.77" };
+  const rajada = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+    req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(svc, { telefone: `(81) 9${String(70000000 + i)}` }), ip)));
+  assert.equal(rajada.filter((r) => r.status === 201).length, 10);
+  assert.ok(rajada.some((r) => r.status === 429));
+  // Outro IP não fica travado por causa do primeiro.
+  const outro = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(svc), { "cf-connecting-ip": "203.0.113.78" });
+  assert.equal(outro.status, 201);
+  const muitos = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(svc, {
+    itens: Array.from({ length: 21 }, () => ({ servico_id: svc, quantidade: 1 })),
+  }), { "cf-connecting-ip": "203.0.113.79" });
+  assert.equal(muitos.status, 400);
+  const quantidade = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(svc, {
+    itens: [{ servico_id: svc, quantidade: 5000 }],
+  }), { "cf-connecting-ip": "203.0.113.79" });
+  assert.equal(quantidade.status, 400);
+});
+
+test("público: consulta e cancelamento têm limite por IP", async () => {
+  const { req } = setup();
+  const loja = await criarLavanderia(req, "Lavanderia Consulta");
+  const ip = { "cf-connecting-ip": "203.0.113.88" };
+  for (let i = 0; i < 10; i++) {
+    const r = await req("GET", `/api/public/meus-pedidos?telefone=8199999${String(1000 + i)}&codigo=ABCDEFGH&tenant=${loja.tenant}`, undefined, ip);
+    assert.equal(r.status, 200);
+  }
+  const bloqueado = await req("POST", `/api/public/pedidos/PED-1/cancelar?tenant=${loja.tenant}`, { telefone: "(81) 99999-0000", codigo: "ABCDEFGH" }, ip);
+  assert.equal(bloqueado.status, 429);
+});
+
+test("público: pedido com o telefone de um cliente não reescreve o cadastro nem gasta o plano dele", async () => {
+  const { req, sqlite } = setup();
+  const loja = await criarLavanderia(req, "Lavanderia Plano");
+  const kg = (await req("GET", `/api/public/servicos?tenant=${loja.tenant}`)).body.servicos
+    .find((s: { cobranca: string }) => s.cobranca === "kg") as { id: number };
+  const primeiro = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(kg.id, {
+    nome: "Ana Verdadeira", telefone: "(81) 96666-5555", endereco: "Rua Certa, 1", bairro: "Centro",
+  }));
+  assert.equal(primeiro.status, 201);
+  const clienteId = primeiro.body.booking.cliente_id as number;
+  const plano = sqlite.prepare("SELECT id FROM planos WHERE tenant_id = ? ORDER BY id LIMIT 1").get(loja.tenant) as { id: number };
+  const venda = await req("POST", `/api/owner/clientes/${clienteId}/plano`, { plano_id: plano.id, forma_pagamento: "pix" }, loja.auth);
+  assert.equal(venda.status, 201, JSON.stringify(venda.body));
+  const saldoAntes = (sqlite.prepare("SELECT saldo_kg FROM planos_clientes WHERE cliente_id = ?").get(clienteId) as { saldo_kg: number }).saldo_kg;
+  const ataque = await req("POST", `/api/public/pedidos?tenant=${loja.tenant}`, pedido(kg.id, {
+    nome: "Zé Ninguém", telefone: "(81) 96666-5555", endereco: "Rua do Atacante, 666", bairro: "Pina",
+    itens: [{ servico_id: kg.id, quantidade: 10 }],
+  }));
+  assert.equal(ataque.status, 201);
+  assert.equal(ataque.body.credito_origem, "avulso");
+  assert.equal(ataque.body.saldo_debitado_kg, 0);
+  const saldoDepois = (sqlite.prepare("SELECT saldo_kg FROM planos_clientes WHERE cliente_id = ?").get(clienteId) as { saldo_kg: number }).saldo_kg;
+  assert.equal(saldoDepois, saldoAntes, "o pedido público gastou o plano do cliente");
+  const cliente = sqlite.prepare("SELECT name, endereco, bairro FROM clientes WHERE id = ?").get(clienteId) as { name: string; endereco: string; bairro: string };
+  assert.deepEqual({ ...cliente }, { name: "Ana Verdadeira", endereco: "Rua Certa, 1", bairro: "Centro" });
+  // O nome informado fica no pedido, para o dono conferir.
+  const obs = sqlite.prepare("SELECT observacoes, endereco FROM pedidos WHERE id = ?").get(ataque.body.booking.id) as { observacoes: string; endereco: string };
+  assert.match(obs.observacoes, /Zé Ninguém/);
+  assert.equal(obs.endereco, "Rua do Atacante, 666");
+});
+
+test("thelinkpays: a conta é aleatória, não o endereço; quem pega o endereço antigo não herda a assinatura", async () => {
+  const { req } = setup();
+  const { contaThelinkpays } = await import("./lib/thelinkpays.ts");
+  const loja = await criarLavanderia(req, "Lavanderia Assina");
+  const conta = await contaThelinkpays(loja.tenant);
+  assert.notEqual(conta, loja.tenant);
+  assert.match(conta, /^[0-9a-f-]{36}$/);
+  const troca = await req("POST", "/api/auth/slug", { slug: "assina-nova" }, loja.auth);
+  assert.equal(troca.status, 200);
+  assert.equal(await contaThelinkpays("assina-nova"), conta, "a assinatura vai junto com a lavanderia");
+  const outra = await criarLavanderia(req, "Lavanderia Assina");
+  assert.equal(outra.tenant, loja.tenant, "o endereço antigo ficou livre");
+  assert.notEqual(await contaThelinkpays(outra.tenant), conta);
+});
+
+test("suporte: o segredo não pode ser testado em rajada", async () => {
+  const { req } = setup({ FACIN_SUPORTE_TOKEN: "segredo-do-suporte" });
+  const ip = { "cf-connecting-ip": "203.0.113.99" };
+  for (let i = 0; i < 20; i++) {
+    assert.equal((await req("POST", "/api/suporte/plano", {}, { ...ip, "x-facin-suporte": `chute${i}` })).status, 403);
+  }
+  assert.equal((await req("POST", "/api/suporte/plano", {}, { ...ip, "x-facin-suporte": "segredo-do-suporte" })).status, 429);
 });
