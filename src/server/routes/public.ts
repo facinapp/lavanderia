@@ -3,12 +3,13 @@
  *
  * Tudo aqui é público por natureza: serviços, planos, janelas e o pedido
  * em si. O tenant vem de `?tenant=` (vitrine) ou do host. Nada aqui toca
- * dado do dono.
+ * dado do dono. A consulta por telefone devolve só o resumo do pedido
+ * (número, datas, janelas e status): nunca endereço, nome ou observações.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { getSettings, listTaxasBairro } from "../lib/settings.ts";
+import { getSettings, listTaxasBairro, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import { createBooking, cancelBooking } from "../lib/create-booking.ts";
 import { getBookingByIdentifier, listBookingsForCliente, listPedidoItens } from "../lib/bookings.ts";
 import { carregarAgendamentoFila, gerarFilaParaAgendamento, cancelarFilaPendente } from "../lib/lembretes.ts";
@@ -25,10 +26,7 @@ publicRoutes.get("/api/public/loja", async (c) => {
   const row = await get<{ nome: string; whatsapp: string }>(
     "SELECT nome, whatsapp FROM tenants WHERE tenant_id = ?", [tenant],
   ).catch(() => null);
-  const nome =
-    settings.nome ||
-    row?.nome ||
-    (tenant === "default" ? ((c.env?.FACIN_SHOP_NAME as string) || "Lavanderia Piloto") : tenant);
+  const nome = settings.nome || row?.nome || nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   return c.json({
     tenant,
     nome,
@@ -37,7 +35,7 @@ publicRoutes.get("/api/public/loja", async (c) => {
     horarios: settings.horarios,
     janelas_coleta: settings.janelas_coleta,
     pix: {
-      configurado: Boolean(c.env?.FACIN_PIX_CHAVE && c.env?.FACIN_PIX_NOME && c.env?.FACIN_PIX_CIDADE),
+      configurado: pixDaLoja(settings, tenant, c.env as Record<string, unknown> | undefined, nome) !== null,
     },
     marca_facin: await marcaFacinVisivel(tenant),
   });
@@ -109,7 +107,7 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   );
   if (!result.ok) return c.json({ error: result.error }, 400);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Lavanderia Piloto";
+  const shopName = nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
   const booking = await getBookingByIdentifier(tenant, result.identifier!);
@@ -139,8 +137,19 @@ publicRoutes.get("/api/public/meus-pedidos", async (c) => {
     "SELECT id FROM clientes WHERE tenant_id = ? AND phone = ?", [tenant, telefone],
   );
   if (!cliente) return c.json({ pedidos: [] });
+  // Rota aberta: quem sabe o telefone vê só o necessário para acompanhar
+  // ou cancelar. Nada de endereço, nome, telefone, observações, valores ou Pix.
   const rows = await listBookingsForCliente(tenant, cliente.id);
-  return c.json({ pedidos: rows });
+  return c.json({
+    pedidos: rows.map((r) => ({
+      identifier: r.identifier,
+      status: r.status,
+      data_coleta: r.data_coleta,
+      janela_coleta: r.janela_coleta,
+      data_entrega: r.data_entrega ?? "",
+      janela_entrega: r.janela_entrega ?? "",
+    })),
+  });
 });
 
 publicRoutes.post("/api/public/pedidos/:id/cancelar", async (c) => {
@@ -170,7 +179,7 @@ publicRoutes.get("/api/public/auth-config", async (c) => {
     google: true,
     emailSenha: true,
     pin: true,
-    shopName: settings.nome || (c.env?.FACIN_SHOP_NAME as string) || "Lavanderia Piloto",
+    shopName: nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined),
   });
 });
 

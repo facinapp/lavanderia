@@ -22,7 +22,6 @@ function nextWorkdayISO(): string {
 interface PedidoResumo {
   identifier: string;
   status: string;
-  total: number;
   data_coleta: string;
   janela_coleta: string;
 }
@@ -203,7 +202,7 @@ export function Agendar() {
               <div key={p.identifier} class="card" style={{ marginBottom: 10 }}>
                 <p style={{ margin: 0, fontWeight: 600 }}>{p.identifier} · {p.status}</p>
                 <p style={{ margin: "4px 0 0", fontSize: 14, color: "#4A4640" }}>
-                  Coleta {formatISODateBR(p.data_coleta)} · {formatBRL(p.total)}
+                  Coleta {formatISODateBR(p.data_coleta)} · {p.janela_coleta}
                 </p>
                 {p.status === "recebido" && (
                   <button class="btn-secondary" style={{ height: 40, marginTop: 8 }} onClick={() => cancelarPedido(p.identifier)}>

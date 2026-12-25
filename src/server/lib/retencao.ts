@@ -75,7 +75,7 @@ export async function listarRetorno(tenant: string, retornoDias: number, hojeISO
     `SELECT p.cliente_id, cl.name as cliente_name, cl.phone as cliente_phone,
             MAX(COALESCE(NULLIF(p.entregue_em, ''), p.data_coleta)) as ultima_visita
      FROM pedidos p
-     JOIN clientes cl ON cl.id = p.cliente_id
+     JOIN clientes cl ON cl.id = p.cliente_id AND cl.tenant_id = p.tenant_id
      WHERE p.tenant_id = ? AND p.status = 'entregue'
        AND COALESCE(cl.nao_receber_whatsapp, 0) = 0
      GROUP BY p.cliente_id`,

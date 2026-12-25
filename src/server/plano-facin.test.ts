@@ -6,6 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono } from "./test-helpers.ts";
 import { bindDatabase } from "./db.ts";
 import {
   registrarPedidoEntregue, estadoPlano, definirPlanoManual, mesReferencia,
@@ -32,7 +33,7 @@ function setup() {
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
-      headers: { "content-type": "application/json", ...(headers ?? {}) },
+      headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) },
     }, env);
     const body = await res.json().catch(() => ({}));
     bindDatabase(db);

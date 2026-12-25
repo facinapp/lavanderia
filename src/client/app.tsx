@@ -66,11 +66,10 @@ export function App() {
     setChecando(true);
     const token = getToken();
     if (!token) {
-      api<{ hasPin: boolean; accessConfigured?: boolean }>("GET", "/api/owner/status")
-        .then((s) => {
-          if (!s.hasPin && !s.accessConfigured) setLogado(true);
-          setChecando(false);
-        })
+      // Sem token não há painel: não existe mais modo piloto aberto. O
+      // status só confirma que o servidor responde antes de mostrar o login.
+      api<{ hasPin: boolean }>("GET", "/api/owner/status")
+        .then(() => setChecando(false))
         .catch((e) => {
           setErroSessao((e as Error).message || "Não foi possível abrir o painel.");
           setChecando(false);

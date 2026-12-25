@@ -4,16 +4,17 @@
  * Valida: nome, telefone com DDD, itens (serviço + quantidade), endereço,
  * bairro, data e janela de coleta. Resolve o cliente pelo telefone (cria
  * quando não existe). Calcula total por peça e por kg; plano mensal debita
- * o peso do saldo. Sinal via Pix conforme as configurações (sem
- * FACIN_PIX_CHAVE, o pedido segue com sinal_status=isento).
+ * o peso do saldo. Sinal via Pix conforme as configurações, na chave Pix
+ * da própria lavanderia (sem chave, o pedido segue com sinal_status=isento).
+ * FACIN_PIX_* do Worker só vale para o tenant piloto.
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidPhoneBR } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
-import { getSettings, horarioDoDia, janelaById, taxaDoBairro, type Settings } from "./settings.ts";
+import { getSettings, horarioDoDia, janelaById, taxaDoBairro, pixDaLoja, nomeDaLoja, type Settings } from "./settings.ts";
 import { calcularTotais } from "./bookings.ts";
 import { calcularSinal } from "./retencao.ts";
-import { buildPixPayload } from "./pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 
 export interface PedidoItemInput {
   servicoId: number;
@@ -176,13 +177,11 @@ export async function createBooking(
   const totais = calcularTotais(resolvedItens, taxaBairro, plano?.saldo_kg ?? 0);
 
   const sinalValor = totais.total > 0 ? calcularSinal(settings.sinal_tipo, settings.sinal_valor, totais.total) : 0;
-  const pixChave = typeof env.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE : "";
-  const pixNome = typeof env.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME : "";
-  const pixCidade = typeof env.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE : "";
+  const pix = sinalValor > 0 ? pixDaLoja(settings, tenant, env, nomeDaLoja(tenant, settings, env)) : null;
   let sinalPix = "";
   let pixPayload = "";
-  if (sinalValor > 0 && pixChave && pixNome && pixCidade) {
-    pixPayload = buildPixPayload({ chave: pixChave, nome: pixNome, cidade: pixCidade, valor: sinalValor });
+  if (pix) {
+    pixPayload = buildPixPayload({ chave: pix.chave, nome: pix.nome, cidade: pix.cidade, valor: sinalValor });
     sinalPix = pixPayload;
   }
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";

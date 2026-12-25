@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import { tenantId } from "../lib/tenancy.ts";
 import { requireOwner } from "../lib/auth.ts";
-import { getSettings } from "../lib/settings.ts";
+import { getSettings, nomeDaLoja } from "../lib/settings.ts";
 import { listarRetorno, listarPlanosVencendo } from "../lib/retencao.ts";
 import { recursoLiberado } from "../lib/plano-facin.ts";
 import { PLANO_FACIN } from "../lib/plano-facin-config.ts";
@@ -29,7 +29,7 @@ retencaoRoutes.get("/api/retencao/retorno", async (c) => {
   if (!(await guard(c))) return c.json({ error: "Login necessário." }, 401);
   const tenant = tenantId(c);
   const settings = await getSettings(tenant);
-  const shopName = (c.env?.FACIN_SHOP_NAME as string) || settings.nome || "Lavanderia Piloto";
+  const shopName = nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const hoje = todayISO();
   const completa = await recursoLiberado(tenant, "hora_de_voltar_completa");
   const rows = await listarRetorno(tenant, settings.retorno_dias, hoje);

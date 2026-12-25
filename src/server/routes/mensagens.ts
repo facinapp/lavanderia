@@ -23,7 +23,7 @@ mensagensRoutes.get("/api/mensagens", async (c) => {
   const tenant = tenantId(c);
   const rows = await query(
     `SELECT m.*, COUNT(e.id) as envios, SUM(CASE WHEN e.status = 'enviado' THEN 1 ELSE 0 END) as enviados
-     FROM mensagens_agendadas m LEFT JOIN mensagem_envios e ON e.mensagem_id = m.id
+     FROM mensagens_agendadas m LEFT JOIN mensagem_envios e ON e.mensagem_id = m.id AND e.tenant_id = m.tenant_id
      WHERE m.tenant_id = ? GROUP BY m.id ORDER BY m.created_at DESC`,
     [tenant],
   );
@@ -42,6 +42,11 @@ mensagensRoutes.post("/api/mensagens", async (c) => {
   if (!mensagem) return c.json({ error: "Escreva a mensagem." }, 400);
   const enviarApos = String(body?.enviar_apos ?? "");
   const clienteId = Number(body?.cliente_id ?? 0);
+  // O cliente do corpo tem de ser desta lavanderia.
+  if (clienteId > 0) {
+    const cliente = await get<{ id: number }>("SELECT id FROM clientes WHERE id = ? AND tenant_id = ?", [clienteId, tenant]);
+    if (!cliente) return c.json({ error: "Cliente não encontrado." }, 404);
+  }
   const res = await run(
     "INSERT INTO mensagens_agendadas (tenant_id, titulo, mensagem, tipo, enviar_apos) VALUES (?, ?, ?, 'manual', ?)",
     [tenant, titulo, mensagem, enviarApos],
@@ -75,7 +80,7 @@ mensagensRoutes.get("/api/mensagens/:id", async (c) => {
   if (!mensagem) return c.json({ error: "Mensagem não encontrada." }, 404);
   const envios = await query(
     `SELECT e.*, cl.name as cliente_name, cl.phone as cliente_phone
-     FROM mensagem_envios e LEFT JOIN clientes cl ON cl.id = e.cliente_id
+     FROM mensagem_envios e LEFT JOIN clientes cl ON cl.id = e.cliente_id AND cl.tenant_id = e.tenant_id
      WHERE e.tenant_id = ? AND e.mensagem_id = ? ORDER BY cl.name`,
     [tenant, Number(c.req.param("id"))],
   );
