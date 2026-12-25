@@ -15,7 +15,7 @@ import {
   estadoPlano, definirPlanoManual, recursoLiberado, ERRO_RECURSO_PAGO,
 } from "../lib/plano-facin.ts";
 import { PLANO_FACIN, type PlanoFacin } from "../lib/plano-facin-config.ts";
-import { LIMITE_IP, ipDoPedido, tentar, mensagemBloqueio } from "../core/limite.ts";
+import { LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio } from "../core/limite.ts";
 
 export const planoRoutes = new Hono();
 
@@ -178,6 +178,8 @@ planoRoutes.post("/api/suporte/plano", async (c) => {
   const espera = await tentar([[`suporte:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   if (!segredo || !mesmoTexto(enviado, segredo)) return c.json({ error: "Acesso negado." }, 403);
+  // Acerto não gasta o limite: o suporte que ativa vários planos seguidos não se bloqueia.
+  await limparTentativas(`suporte:${ipDoPedido(c)}`);
   const body = await c.req.json().catch(() => null) as {
     tenant_id?: string; plano?: string; registrado_por?: string; observacao?: string;
   } | null;

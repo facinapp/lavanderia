@@ -247,3 +247,12 @@ CREATE TABLE IF NOT EXISTS tentativas_login (
   janela_inicio INTEGER NOT NULL DEFAULT 0,
   bloqueado_ate INTEGER NOT NULL DEFAULT 0
 );
+-- Endereços que uma lavanderia largou ao trocar: ficam reservados para
+-- sempre (links, QR e cartões antigos apontam para eles), nunca vão para
+-- outro cadastro. `tenant_id` é o endereço novo.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  criado_em TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pedidos_codigo_acesso ON pedidos(tenant_id, codigo_acesso);

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
-import { comoDono } from "./test-helpers.ts";
+import { comoDono, pedidoInterno } from "./test-helpers.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -31,7 +31,7 @@ function setup(envExtra: Record<string, unknown> = {}) {
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { app, env, req };
+  return { app, env, req, sqlite };
 }
 
 const PEDIDO = (over: Record<string, unknown> = {}) => JSON.stringify({
@@ -125,9 +125,9 @@ test("API: filtro por tenant_id isola os dados", async () => {
 });
 
 test("API: transições de status do pedido até entregue", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
-  const id = created.body.booking.id as number;
+  const id = pedidoInterno(sqlite, created.body.identifier).id as number;
   const skip = await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "entregue", forma_pagamento: "pix" }) });
   assert.equal(skip.res.status, 400);
   const lavando = await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "lavando" }) });
@@ -158,10 +158,10 @@ test("API: coleta e entrega com janela no resumo do dia", async () => {
 });
 
 test("API: caixa do dia soma entregas pagas por forma de pagamento", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ data_coleta: date }) });
-  const id = created.body.booking.id as number;
+  const id = pedidoInterno(sqlite, created.body.identifier).id as number;
   await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "lavando" }) });
   await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "pronto" }) });
   const before = await req(`/api/owner/caixa?data=${isoOf(new Date())}`);

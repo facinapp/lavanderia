@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, criarPinDaConta } from "../lib/auth.ts";
+import { requireOwner, requireOwnerStrict, setupOwnerPin, loginOwnerPin, ownerHasPin, definirPinDaConta, pedidoDoSuporte } from "../lib/auth.ts";
 import {
   LIMITE_CONTA, LIMITE_IP, ipDoPedido, tentar, limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
@@ -40,26 +40,52 @@ async function guard(c: Parameters<typeof requireOwner>[0]) {
 
 /* ---------- PIN do dono ---------- */
 
+// Criar ou trocar o PIN já logado: confirma com o PIN atual ou a senha da
+// conta (lib/auth.ts `definirPinDaConta`), com o mesmo limite do login
+// (o token sozinho não pode testar PINs nem senhas em rajada).
+async function definirPin(c: Parameters<typeof requireOwner>[0] & { req: { json: () => Promise<unknown> } }, tenant: string) {
+  const body = await c.req.json().catch(() => null) as { pin?: string; senha?: string; pin_atual?: string } | null;
+  const chaveConta = `pin:${tenant}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c as never)}`, LIMITE_IP]]);
+  if (espera > 0) return { status: 429 as const, body: { error: mensagemBloqueio(espera) } };
+  const result = await definirPinDaConta(tenant, String(body?.pin ?? ""), {
+    senha: body?.senha, pinAtual: body?.pin_atual,
+  });
+  if (!result.ok) return { status: (result.status ?? 400) as 400 | 401, body: { error: result.error } };
+  await limparTentativas(chaveConta);
+  return { status: 200 as const, body: { ok: true, token: result.token, tenant } };
+}
+
 // Sem token, o setup só cria o primeiro PIN do piloto (`default`) numa
-// instalação nova. Uma lavanderia cadastrada só cria o PIN já logada na conta.
+// instalação nova, e só pelo suporte (header x-facin-suporte com
+// FACIN_SUPORTE_TOKEN); sem o segredo, 404. Uma lavanderia cadastrada só
+// cria o PIN já logada na conta.
 ownerRoutes.post("/api/owner/setup", async (c) => {
   const tenant = tenantId(c);
+  if (await requireOwner(c as never)) {
+    const r = await definirPin(c as never, tenant);
+    return c.json(r.body, r.status);
+  }
   const body = await c.req.json().catch(() => null) as { pin?: string } | null;
   const pin = String(body?.pin ?? "");
-  if (await requireOwner(c as never)) {
-    const result = await criarPinDaConta(tenant, pin);
-    if (!result.ok) return c.json({ error: result.error }, result.status ?? 400);
-    return c.json({ ok: true });
-  }
-  if (await ownerHasPin(c, tenant)) {
+  const peloSuporte = pedidoDoSuporte(c as never);
+  if (peloSuporte && (await ownerHasPin(c, tenant))) {
     return c.json({ error: "PIN já criado para esta lavanderia — entre com o PIN." }, 409);
   }
-  const result = await setupOwnerPin(c, tenant, pin);
+  const result = await setupOwnerPin(c, tenant, pin, peloSuporte);
   if (!result.ok) {
     if (result.status === 409) return c.json({ error: "Entre com a conta da lavanderia para criar o PIN." }, 401);
     return c.json({ error: result.error }, result.status ?? 400);
   }
   return c.json({ ok: true });
+});
+
+// Ajustes › PIN do painel (rota do dono: passa pela guarda do index.ts).
+ownerRoutes.put("/api/owner/pin", async (c) => {
+  const owner = await requireOwnerStrict(c as never);
+  if (!owner) return c.json({ error: "Login necessário." }, 401);
+  const r = await definirPin(c as never, owner.tenant);
+  return c.json(r.body, r.status);
 });
 
 ownerRoutes.post("/api/owner/login", async (c) => {
@@ -212,17 +238,20 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
     if (booking.total > 0 && !forma) {
       return c.json({ error: "Informe a forma de pagamento para entregar." }, 400);
     }
-    await run(
+    // Condicional ao status lido: duas abas não entregam (nem entregam e
+    // cancelam) o mesmo pedido.
+    const entregou = await run(
       `UPDATE pedidos SET status = 'entregue', forma_pagamento = ?, entregue_em = ?,
          data_entrega = COALESCE(NULLIF(?, ''), data_entrega),
          janela_entrega = COALESCE(NULLIF(?, ''), janela_entrega),
-         updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
-      [forma || booking.forma_pagamento || "plano", agora, String(body?.data_entrega ?? ""), String(body?.janela_entrega ?? ""), id, tenant],
+         updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?`,
+      [forma || booking.forma_pagamento || "plano", agora, String(body?.data_entrega ?? ""), String(body?.janela_entrega ?? ""), id, tenant, booking.status],
     );
+    if (!entregou.changes) return c.json({ error: "O pedido mudou enquanto isso. Recarregue a lista." }, 409);
     await cancelarFilaPendente(tenant, id);
     await registrarPedidoEntregue(tenant, id);
   } else if (to === "cancelado") {
-    await cancelBooking(tenant, id);
+    if (!(await cancelBooking(tenant, id))) return c.json({ error: "O pedido mudou enquanto isso. Recarregue a lista." }, 409);
     await cancelarFilaPendente(tenant, id);
   } else {
     const col =
@@ -231,8 +260,8 @@ ownerRoutes.patch("/api/owner/pedidos/:id/status", async (c) => {
       to === "recebido" ? "recebido_em" : null;
     if (col) {
       await run(
-        `UPDATE pedidos SET status = ?, ${col} = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
-        [to, agora, id, tenant],
+        `UPDATE pedidos SET status = ?, ${col} = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?`,
+        [to, agora, id, tenant, booking.status],
       );
     } else {
       await run(

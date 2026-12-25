@@ -40,11 +40,19 @@ export interface CreateBookingInput {
   itens: PedidoItemInput[];
   observacoes?: string;
   origem?: string;
+  /**
+   * Chamado depois de validar tudo e antes de gravar qualquer linha. Devolve
+   * segundos de espera (> 0 recusa o pedido com 429, sem gravar nada). A
+   * vitrine conta o limite aqui: erro de formulário não gasta tentativa.
+   */
+  antesDeGravar?: () => Promise<number>;
 }
 
 export interface CreateBookingResult {
   ok: boolean;
   error?: string;
+  /** Segundos de espera quando `antesDeGravar` recusou (limite). */
+  esperaSegundos?: number;
   bookingId?: number;
   identifier?: string;
   clienteId?: number;
@@ -168,6 +176,11 @@ export async function createBooking(
       cobranca: servico.cobranca,
       subtotal,
     });
+  }
+
+  if (input.antesDeGravar) {
+    const espera = await input.antesDeGravar();
+    if (espera > 0) return { ok: false, esperaSegundos: espera };
   }
 
   let cliente = await get<{ id: number; name: string }>(
@@ -313,10 +326,12 @@ export async function cancelBooking(tenant: string, bookingId: number): Promise<
   );
   if (!booking || booking.status === "entregue" || booking.status === "cancelado") return false;
   const agora = new Date().toISOString().replace("T", " ").slice(0, 19);
-  await run(
-    "UPDATE pedidos SET status = 'cancelado', cancelado_em = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+  // Só um cancelamento passa (dois cliques ou duas abas não devolvem o peso duas vezes).
+  const cancelou = await run(
+    "UPDATE pedidos SET status = 'cancelado', cancelado_em = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status NOT IN ('entregue', 'cancelado')",
     [agora, bookingId, tenant],
   );
+  if (!cancelou.changes) return false;
   if (booking.credito_origem === "plano" && booking.saldo_debitado_kg > 0) {
     const plano = await get<{ id: number }>(
       `SELECT id FROM planos_clientes WHERE tenant_id = ? AND cliente_id = ?

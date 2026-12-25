@@ -34,3 +34,15 @@ export async function comoDono(
   }
   return { ...headers, authorization: `Bearer ${await signOwnerToken(row.jwt_secret, tenant)}` };
 }
+
+/**
+ * Pedido criado pela vitrine, lido direto do banco. A resposta pública só
+ * traz o resumo (número, datas, janelas, total): os testes que precisam do
+ * id interno, do cliente ou do status do sinal leem aqui.
+ */
+export function pedidoInterno(db: DatabaseSync, identifier: string): { id: number; cliente_id: number; sinal_status: string } {
+  const row = db.prepare("SELECT id, cliente_id, sinal_status FROM pedidos WHERE identifier = ?").get(identifier) as
+    { id: number; cliente_id: number; sinal_status: string } | undefined;
+  if (!row) throw new Error(`pedido ${identifier} não encontrado`);
+  return row;
+}

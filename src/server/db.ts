@@ -19,6 +19,8 @@ export interface Database {
   get<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T | null>;
   run(sql: string, params?: unknown[]): Promise<DbRunResult>;
   exec(sql: string): Promise<void>;
+  /** Várias instruções numa transação só (D1 `batch`): ou todas, ou nenhuma. */
+  batch(stmts: Array<[string, unknown[]]>): Promise<DbRunResult[]>;
 }
 
 let current: Database | null = null;
@@ -44,6 +46,11 @@ export async function run(sql: string, params: unknown[] = []): Promise<DbRunRes
   return db().run(sql, params);
 }
 
+/** Instruções numa transação só: se uma falha (ex.: chave única), nenhuma fica gravada. */
+export async function batch(stmts: Array<[string, unknown[]]>): Promise<DbRunResult[]> {
+  return db().batch(stmts);
+}
+
 /** Adaptador D1 (Cloudflare Workers). */
 export function d1Database(d1: D1Database): Database {
   return {
@@ -61,6 +68,10 @@ export function d1Database(d1: D1Database): Database {
     },
     async exec(sql: string): Promise<void> {
       await d1.exec(sql);
+    },
+    async batch(stmts: Array<[string, unknown[]]>): Promise<DbRunResult[]> {
+      const res = await d1.batch(stmts.map(([sql, params]) => d1.prepare(sql).bind(...params)));
+      return res.map((r: { meta?: { last_row_id?: number; changes?: number } }) => ({ lastInsertRowid: r.meta?.last_row_id, changes: r.meta?.changes }));
     },
   };
 }

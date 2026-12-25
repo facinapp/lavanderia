@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
-import { comoDono } from "./test-helpers.ts";
+import { comoDono, pedidoInterno } from "./test-helpers.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -23,7 +23,7 @@ function setup() {
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { req };
+  return { req, sqlite };
 }
 
 async function loginAs(req: Awaited<ReturnType<typeof setup>>["req"], email: string, senha: string, nome: string) {
@@ -106,7 +106,7 @@ test("fase3: trocar o slug move o tenant sem perder os dados", async () => {
 });
 
 test("fase3: plano mensal debita kg e cancelamento devolve o peso", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   const booked = await req("/api/public/pedidos", {
     method: "POST",
@@ -118,7 +118,7 @@ test("fase3: plano mensal debita kg e cancelamento devolve o peso", async () => 
     }),
   });
   assert.equal(booked.res.status, 201);
-  const clienteId = booked.body.booking.cliente_id as number;
+  const clienteId = pedidoInterno(sqlite, booked.body.identifier).cliente_id as number;
   const compra = await req(`/api/owner/clientes/${clienteId}/plano`, {
     method: "POST",
     body: JSON.stringify({ plano_id: 1, forma_pagamento: "pix" }),
@@ -137,15 +137,15 @@ test("fase3: plano mensal debita kg e cancelamento devolve o peso", async () => 
   // Pedido da vitrine não gasta o plano sozinho: o dono aplica no painel.
   assert.equal(comPlano.body.credito_origem, "avulso");
   assert.equal(comPlano.body.saldo_debitado_kg, 0);
-  const usar = await req(`/api/owner/pedidos/${comPlano.body.booking.id}/usar-plano`, { method: "POST" });
+  const usar = await req(`/api/owner/pedidos/${pedidoInterno(sqlite, comPlano.body.identifier).id}/usar-plano`, { method: "POST" });
   assert.equal(usar.res.status, 200, JSON.stringify(usar.body));
   assert.equal(usar.body.saldo_debitado_kg, 3);
   assert.equal(usar.body.total, 8); // só a taxa do bairro Pina
-  const deNovo = await req(`/api/owner/pedidos/${comPlano.body.booking.id}/usar-plano`, { method: "POST" });
+  const deNovo = await req(`/api/owner/pedidos/${pedidoInterno(sqlite, comPlano.body.identifier).id}/usar-plano`, { method: "POST" });
   assert.equal(deNovo.res.status, 400, "o mesmo pedido não gasta o plano duas vezes");
   const planos = await req(`/api/owner/clientes/${clienteId}/planos`);
   assert.equal(planos.body.planos[0].saldo_kg, 7);
-  const cancel = await req(`/api/owner/pedidos/${comPlano.body.booking.id}/status`, {
+  const cancel = await req(`/api/owner/pedidos/${pedidoInterno(sqlite, comPlano.body.identifier).id}/status`, {
     method: "PATCH", body: JSON.stringify({ status: "cancelado" }),
   });
   assert.equal(cancel.res.status, 200);
@@ -154,7 +154,7 @@ test("fase3: plano mensal debita kg e cancelamento devolve o peso", async () => 
 });
 
 test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   const first = await req("/api/public/pedidos", {
     method: "POST",
@@ -165,7 +165,7 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
       itens: [{ servico_id: 3, quantidade: 1 }],
     }),
   });
-  const clienteId = first.body.booking.cliente_id as number;
+  const clienteId = pedidoInterno(sqlite, first.body.identifier).cliente_id as number;
   await req(`/api/owner/clientes/${clienteId}/plano`, {
     method: "POST",
     body: JSON.stringify({ plano_id: 1, forma_pagamento: "pix" }),
@@ -180,7 +180,7 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
       itens: [{ servico_id: 1, quantidade: 8 }],
     }),
   });
-  assert.equal((await req(`/api/owner/pedidos/${oito.body.booking.id}/usar-plano`, { method: "POST" })).res.status, 200);
+  assert.equal((await req(`/api/owner/pedidos/${pedidoInterno(sqlite, oito.body.identifier).id}/usar-plano`, { method: "POST" })).res.status, 200);
   const publico = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
@@ -191,7 +191,7 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
     }),
   });
   assert.equal(publico.res.status, 201);
-  const parcial = await req(`/api/owner/pedidos/${publico.body.booking.id}/usar-plano`, { method: "POST" });
+  const parcial = await req(`/api/owner/pedidos/${pedidoInterno(sqlite, publico.body.identifier).id}/usar-plano`, { method: "POST" });
   assert.equal(parcial.res.status, 200);
   assert.equal(parcial.body.saldo_debitado_kg, 2);
   // 3 kg cobrados (5-2) × 19 = 57 + taxa Centro 10 = 67
@@ -199,7 +199,7 @@ test("fase3: plano cobre parcial — excedente cobrado à parte", async () => {
 });
 
 test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é gerada", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   await req("/api/settings", {
     method: "PUT",
     body: JSON.stringify({ sinal_tipo: "fixo", sinal_valor: 10 }),
@@ -216,7 +216,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   });
   assert.equal(booked.res.status, 201);
   assert.equal(booked.body.sinal_valor, 10);
-  assert.equal(booked.body.booking.sinal_status, "isento");
+  assert.equal(pedidoInterno(sqlite, booked.body.identifier).sinal_status, "isento");
   assert.equal(booked.body.pix_payload, "");
   const fila = await req("/api/lembretes");
   assert.equal(fila.body.fila.length, 3);
@@ -225,7 +225,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
   assert.ok(fila.body.fila[0].whatsapp_link.startsWith("https://wa.me/55"));
   const gerar = await req("/api/lembretes/gerar", {
     method: "POST",
-    body: JSON.stringify({ pedido_id: booked.body.booking.id }),
+    body: JSON.stringify({ pedido_id: pedidoInterno(sqlite, booked.body.identifier).id }),
   });
   assert.equal(gerar.body.total, 3);
   const fila2 = await req("/api/lembretes");
@@ -236,7 +236,7 @@ test("fase3: sinal fixo sem Pix configurado fica isento; com sinal, a fila é ge
 });
 
 test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const booked = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
@@ -246,8 +246,8 @@ test("fase3: opt-out de WhatsApp não gera fila; retorno lista quem sumiu", asyn
       itens: [{ servico_id: 3, quantidade: 1 }],
     }),
   });
-  const clienteId = booked.body.booking.cliente_id as number;
-  const pedidoId = booked.body.booking.id as number;
+  const clienteId = pedidoInterno(sqlite, booked.body.identifier).cliente_id as number;
+  const pedidoId = pedidoInterno(sqlite, booked.body.identifier).id as number;
   await req(`/api/owner/clientes/${clienteId}/opt-out`, {
     method: "POST", body: JSON.stringify({ nao_receber_whatsapp: true }),
   });
@@ -281,7 +281,7 @@ test("fase3: vitrine /p/<slug> é pública e isolada por tenant", async () => {
 });
 
 test("fase3: aviso de roupa pronta entra na fila ao mudar status", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const booked = await req("/api/public/pedidos", {
     method: "POST",
     body: JSON.stringify({
@@ -291,7 +291,7 @@ test("fase3: aviso de roupa pronta entra na fila ao mudar status", async () => {
       itens: [{ servico_id: 3, quantidade: 1 }],
     }),
   });
-  const id = booked.body.booking.id as number;
+  const id = pedidoInterno(sqlite, booked.body.identifier).id as number;
   await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "lavando" }) });
   await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "pronto" }) });
   const fila = await req("/api/lembretes");

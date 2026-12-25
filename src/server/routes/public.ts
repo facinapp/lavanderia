@@ -7,11 +7,14 @@
  *
  *  - Lavanderia que não existe (sem linha em `tenants`, fora o piloto
  *    `default`): 404 antes de ler plano ou criar qualquer linha.
- *  - Pedir coleta: no máximo 10 por hora por IP em cada lavanderia
- *    (LIMITE_PUBLICO), com teto de itens e de quantidade por pedido. Não há
- *    teto global por lavanderia: ele deixaria qualquer um travar a loja.
+ *  - Pedir coleta: no máximo 30 por hora por IP em cada lavanderia
+ *    (LIMITE_PUBLICO), contados só depois de o pedido passar na validação,
+ *    com teto de itens e de quantidade por pedido. Não há teto global por
+ *    lavanderia: ele deixaria qualquer um travar a loja.
  *  - Consultar e cancelar exigem o código aleatório do pedido E o telefone,
- *    10 por 15 min por IP (LIMITE_CONSULTA). Só o telefone não lista nada.
+ *    20 por 15 min por IP em cada lavanderia (LIMITE_CONSULTA). Só o
+ *    telefone não lista nada. Pedido antigo (sem código) não se consulta
+ *    pela vitrine: a resposta manda falar com a lavanderia.
  *    A resposta é só o resumo (número, datas, janelas e status): nunca
  *    endereço, nome, observações ou valores.
  */
@@ -19,7 +22,7 @@ import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import {
-  LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, devolverTentativa, mensagemBloqueio,
+  LIMITE_PUBLICO, LIMITE_CONSULTA, ipDoPedido, tentar, mensagemBloqueio,
 } from "../core/limite.ts";
 import { getSettings, listTaxasBairro, nomeDaLoja, pixDaLoja } from "../lib/settings.ts";
 import { createBooking, cancelBooking } from "../lib/create-booking.ts";
@@ -36,6 +39,9 @@ export const MAX_ITENS_PEDIDO_PUBLICO = 20;
 export const MAX_QUANTIDADE_ITEM_PUBLICO = 100;
 
 const CODIGO_RE = /^[A-Z0-9]{6,16}$/;
+/** Número do pedido (PED-N) no lugar do código: pedido antigo, sem código aleatório. */
+const NUMERO_PEDIDO_RE = /^PED\d+$/;
+const ERRO_CODIGO_ANTIGO = "Este pedido é de antes do código de acesso. Para consultar ou cancelar, fale com a lavanderia.";
 
 /** A lavanderia existe? O piloto `default` sempre; as outras, com linha em `tenants`. */
 async function lojaExiste(tenant: string): Promise<boolean> {
@@ -127,11 +133,6 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
   if (!(await podeCriarPedido(tenant))) {
     return c.json({ error: ERRO_LIMITE_PUBLICO, codigo: "lavanderia_sem_novos_pedidos" }, 403);
   }
-  // Conta antes de criar (rajada em paralelo não passa); pedido recusado
-  // pela validação devolve a tentativa.
-  const chave = `pub:${tenant}:${ipDoPedido(c)}`;
-  const espera = await tentar([[chave, LIMITE_PUBLICO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const result = await createBooking(
     {
       tenant,
@@ -147,18 +148,32 @@ publicRoutes.post("/api/public/pedidos", async (c) => {
       itens,
       observacoes: body.observacoes ?? "",
       origem: "pedido_publico",
+      // Conta só o pedido que passou na validação (erro de formulário não
+      // gasta tentativa), antes de gravar: rajada em paralelo não passa.
+      antesDeGravar: () => tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]),
     },
     (c.env ?? {}) as Record<string, unknown>,
   );
   if (!result.ok) {
-    await devolverTentativa(chave);
+    if (result.esperaSegundos) return c.json({ error: mensagemBloqueio(result.esperaSegundos) }, 429);
     return c.json({ error: result.error }, 400);
   }
   const settings = await getSettings(tenant);
   const shopName = nomeDaLoja(tenant, settings, c.env as Record<string, unknown> | undefined);
   const apt = await carregarAgendamentoFila(tenant, result.bookingId!);
   if (apt) await gerarFilaParaAgendamento(tenant, shopName, apt, settings.lembrete_janelas);
-  const booking = await getBookingByIdentifier(tenant, result.identifier!);
+  // Só o que a tela de confirmação usa: nada do cadastro do cliente (o
+  // telefone de outra pessoa não pode revelar o nome dela).
+  const pedidoSalvo = await getBookingByIdentifier(tenant, result.identifier!);
+  const booking = pedidoSalvo ? {
+    identifier: pedidoSalvo.identifier,
+    status: pedidoSalvo.status,
+    data_coleta: pedidoSalvo.data_coleta,
+    janela_coleta: pedidoSalvo.janela_coleta,
+    data_entrega: pedidoSalvo.data_entrega ?? "",
+    janela_entrega: pedidoSalvo.janela_entrega ?? "",
+    total: pedidoSalvo.total,
+  } : null;
   const pedidoItens = await listPedidoItens(tenant, result.bookingId!);
   return c.json({
     ok: true,
@@ -200,11 +215,13 @@ publicRoutes.get("/api/public/meus-pedidos", async (c) => {
   const codigo = codigoDe(c.req.query("codigo"));
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   if (!codigo) return c.json({ error: "Informe o código do pedido." }, 400);
-  const espera = await tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+  // Por lavanderia e IP: clientes atrás do mesmo IP numa loja não travam as outras.
+  const espera = await tentar([[`consulta:${tenant}:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   // Rota aberta: quem tem o código e o telefone vê só o necessário para
   // acompanhar ou cancelar. Nada de endereço, nome, observações, valores ou Pix.
   const r = await pedidoPorCodigo(tenant, codigo, telefone);
+  if (!r && NUMERO_PEDIDO_RE.test(codigo)) return c.json({ error: ERRO_CODIGO_ANTIGO, codigo: "pedido_antigo" }, 400);
   return c.json({
     pedidos: r ? [{
       identifier: r.identifier,
@@ -226,16 +243,18 @@ publicRoutes.post("/api/public/pedidos/:id/cancelar", async (c) => {
   const codigo = codigoDe(body?.codigo);
   if (!isValidPhoneBR(telefone)) return c.json({ error: "Informe o telefone com DDD." }, 400);
   if (!codigo) return c.json({ error: "Informe o código do pedido." }, 400);
-  const espera = await tentar([[`consulta:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
+  // Por lavanderia e IP: clientes atrás do mesmo IP numa loja não travam as outras.
+  const espera = await tentar([[`consulta:${tenant}:${ipDoPedido(c)}`, LIMITE_CONSULTA]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const booking = await pedidoPorCodigo(tenant, codigo, telefone);
+  if (!booking && NUMERO_PEDIDO_RE.test(codigo)) return c.json({ error: ERRO_CODIGO_ANTIGO, codigo: "pedido_antigo" }, 400);
   if (!booking || booking.identifier !== identifier) {
     return c.json({ error: "Pedido não encontrado." }, 404);
   }
   if (booking.status === "entregue" || booking.status === "cancelado" || booking.status === "lavando" || booking.status === "pronto") {
     return c.json({ error: "Este pedido não pode ser cancelado." }, 400);
   }
-  await cancelBooking(tenant, booking.id);
+  if (!(await cancelBooking(tenant, booking.id))) return c.json({ error: "Este pedido não pode ser cancelado." }, 400);
   await cancelarFilaPendente(tenant, booking.id);
   return c.json({ ok: true });
 });

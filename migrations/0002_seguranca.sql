@@ -17,6 +17,13 @@
 --  - Lavanderias antigas (setup de PIN antigo, modo piloto) com `owner_auth`
 --    e sem linha em `tenants` ganham a linha: o endereço delas fica marcado
 --    como em uso e ninguém se cadastra nem troca o endereço para ele.
+--  - Endereço antigo reservado (`slugs_antigos`): quem troca de endereço
+--    não o libera para outro cadastro. Índice para a consulta pelo código.
+--
+-- Este arquivo foi editado no lugar durante a revisão porque NUNCA foi
+-- aplicado em banco nenhum. Antes de aplicar, conferir com
+-- `wrangler d1 migrations list db-lavanderia --remote` que a 0002 aparece
+-- como pendente (ver o roteiro de produção no PR).
 ALTER TABLE configuracoes ADD COLUMN pix_chave TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_nome TEXT NOT NULL DEFAULT '';
 ALTER TABLE configuracoes ADD COLUMN pix_cidade TEXT NOT NULL DEFAULT '';
@@ -28,3 +35,5 @@ INSERT OR IGNORE INTO tenants (tenant_id, nome, whatsapp, conta_id)
   SELECT tenant_id, '', '', tenant_id FROM owner_auth
   WHERE tenant_id <> 'default' AND tenant_id NOT IN (SELECT tenant_id FROM tenants);
 UPDATE tenants SET conta_id = tenant_id WHERE conta_id = '';
+CREATE TABLE IF NOT EXISTS slugs_antigos (slug TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, criado_em TEXT DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS idx_pedidos_codigo_acesso ON pedidos(tenant_id, codigo_acesso);
