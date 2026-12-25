@@ -150,7 +150,12 @@ export async function getSettings(tenant: string): Promise<Settings> {
     sinal_valor: number; janelas_coleta: string;
     pix_chave: string; pix_nome: string; pix_cidade: string;
   }>("SELECT nome, whatsapp, endereco, antecedencia_minima_min, intervalo_min, horarios, lembrete_janelas, retorno_dias, sinal_tipo, sinal_valor, janelas_coleta, pix_chave, pix_nome, pix_cidade FROM configuracoes WHERE tenant_id = ?", [tenant])
-    .catch(() => null);
+    // Coluna que falta (deploy sem a migração 0002) não pode virar "usa o
+    // padrão" em silêncio: a vitrine aceitaria pedido com a regra errada.
+    .catch((e: unknown) => {
+      if (/no such column/i.test(String((e as Error)?.message ?? e))) throw e;
+      return null;
+    });
   const base = defaultSettings();
   const fallbackNome = await tenantDisplayName(tenant);
   if (!row) {

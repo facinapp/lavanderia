@@ -564,3 +564,22 @@ test("suporte: o segredo não pode ser testado em rajada", async () => {
   }
   assert.equal((await req("POST", "/api/suporte/plano", {}, { ...ip, "x-facin-suporte": "segredo-do-suporte" })).status, 429);
 });
+
+test("crud: objeto no corpo e preço negativo dão 400, não 500", async () => {
+  const { req } = setup();
+  const loja = await criarLavanderia(req, "Lavanderia Crud");
+  assert.equal((await req("POST", "/api/owner/servicos", { name: "X", price: -5 }, loja.auth)).status, 400);
+  assert.equal((await req("POST", "/api/owner/servicos", { name: { a: 1 } }, loja.auth)).status, 400);
+  const ok = await req("POST", "/api/owner/servicos", { name: "Edredom", price: 30 }, loja.auth);
+  assert.equal(ok.status, 201);
+  assert.equal((await req("PUT", `/api/owner/servicos/${ok.body.id}`, { price: -1 }, loja.auth)).status, 400);
+  assert.equal((await req("PUT", `/api/owner/servicos/${ok.body.id}`, { price: 35 }, loja.auth)).status, 200);
+});
+
+test("configurações: deploy sem a migração dá erro, não volta ao padrão em silêncio", async () => {
+  const { req, sqlite } = setup();
+  const { getSettings } = await import("./lib/settings.ts");
+  await req("GET", "/api/health"); // liga este banco
+  sqlite.exec("ALTER TABLE configuracoes DROP COLUMN pix_chave");
+  await assert.rejects(() => getSettings("default"), /no such column/i);
+});

@@ -281,6 +281,18 @@ ownerRoutes.post("/api/owner/pedidos/:id/sinal-confirmado", async (c) => {
 
 type LimiteCriacao = (tenant: string) => Promise<string | null>;
 
+/**
+ * Valor que o crud() aceita: texto (até 500), número finito e não negativo,
+ * booleano ou null. Objeto ou lista no corpo virava 500; preço negativo
+ * entrava no caixa.
+ */
+function valorDoCorpoInvalido(v: unknown): boolean {
+  if (v === null || v === undefined || typeof v === "boolean") return false;
+  if (typeof v === "number") return !Number.isFinite(v) || v < 0;
+  if (typeof v === "string") return v.length > 500;
+  return true;
+}
+
 function crud(
   table: string, cols: string[], required: string[], defaults: Record<string, unknown> = {},
   limiteCriacao?: LimiteCriacao,
@@ -303,6 +315,7 @@ function crud(
         return c.json({ error: `Informe ${col}.` }, 400);
       }
     }
+    if (cols.some((col) => valorDoCorpoInvalido(body[col]))) return c.json({ error: "Dados inválidos." }, 400);
     if (limiteCriacao) {
       const erro = await limiteCriacao(tenant);
       if (erro) return c.json({ error: erro, codigo: "recurso_plano_pago" }, 403);
@@ -321,6 +334,7 @@ function crud(
     if (!body) return c.json({ error: "Dados inválidos." }, 400);
     const sets = cols.filter((col) => body[col] !== undefined).map((col) => `${col} = ?`);
     if (sets.length === 0) return c.json({ error: "Nada para atualizar." }, 400);
+    if (cols.some((col) => valorDoCorpoInvalido(body[col]))) return c.json({ error: "Dados inválidos." }, 400);
     const values = cols.filter((col) => body[col] !== undefined).map((col) => body[col]);
     await run(
       `UPDATE ${table} SET ${sets.join(", ")}, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?`,
