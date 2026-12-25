@@ -4,16 +4,22 @@
  * Valida: nome, telefone com DDD, itens (serviço + quantidade), endereço,
  * bairro, data e janela de coleta. Resolve o cliente pelo telefone (cria
  * quando não existe). Calcula total por peça e por kg; plano mensal debita
- * o peso do saldo. Sinal via Pix conforme as configurações (sem
- * FACIN_PIX_CHAVE, o pedido segue com sinal_status=isento).
+ * o peso do saldo.
+ *
+ * Pedido público (vitrine, sem login): o telefone não prova quem pede.
+ * Então ele NÃO reescreve o cadastro de um cliente que já existe (nome,
+ * e-mail, endereço e bairro ficam só no pedido) e NÃO gasta o plano por kg
+ * do cliente; o dono aplica o plano no painel (/api/owner/pedidos/:id/usar-plano). Sinal via Pix conforme as configurações, na chave Pix
+ * da própria lavanderia (sem chave, o pedido segue com sinal_status=isento).
+ * FACIN_PIX_* do Worker só vale para o tenant piloto.
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidDateBR, isValidPhoneBR } from "../../shared/format.ts";
 import { nextBookingIdentifier } from "./identifiers.ts";
-import { getSettings, horarioDoDia, janelaById, taxaDoBairro, type Settings } from "./settings.ts";
+import { getSettings, horarioDoDia, janelaById, taxaDoBairro, pixDaLoja, nomeDaLoja, type Settings } from "./settings.ts";
 import { calcularTotais } from "./bookings.ts";
 import { calcularSinal } from "./retencao.ts";
-import { buildPixPayload } from "./pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 
 export interface PedidoItemInput {
   servicoId: number;
@@ -34,11 +40,19 @@ export interface CreateBookingInput {
   itens: PedidoItemInput[];
   observacoes?: string;
   origem?: string;
+  /**
+   * Chamado depois de validar tudo e antes de gravar qualquer linha. Devolve
+   * segundos de espera (> 0 recusa o pedido com 429, sem gravar nada). A
+   * vitrine conta o limite aqui: erro de formulário não gasta tentativa.
+   */
+  antesDeGravar?: () => Promise<number>;
 }
 
 export interface CreateBookingResult {
   ok: boolean;
   error?: string;
+  /** Segundos de espera quando `antesDeGravar` recusou (limite). */
+  esperaSegundos?: number;
   bookingId?: number;
   identifier?: string;
   clienteId?: number;
@@ -50,6 +64,17 @@ export interface CreateBookingResult {
   sinalValor?: number;
   sinalPix?: string;
   pixPayload?: string;
+  /** Código aleatório que, com o telefone, consulta e cancela o pedido na vitrine. */
+  codigoAcesso?: string;
+}
+
+const ALFABETO_CODIGO = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/** 8 caracteres sem os que se confundem (0/O, 1/I/L): ~40 bits. */
+export function gerarCodigoAcesso(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => ALFABETO_CODIGO[b % ALFABETO_CODIGO.length]).join("");
 }
 
 interface ServicoRow {
@@ -153,16 +178,29 @@ export async function createBooking(
     });
   }
 
+  if (input.antesDeGravar) {
+    const espera = await input.antesDeGravar();
+    if (espera > 0) return { ok: false, esperaSegundos: espera };
+  }
+
   let cliente = await get<{ id: number; name: string }>(
     "SELECT id, name FROM clientes WHERE tenant_id = ? AND phone = ?",
     [tenant, telefone],
   );
+  const publico = (input.origem ?? "pedido_publico") === "pedido_publico";
+  let observacoes = (input.observacoes ?? "").trim();
   if (!cliente) {
     const res = await run(
       "INSERT INTO clientes (tenant_id, name, email, phone, endereco, bairro) VALUES (?, ?, ?, ?, ?, ?)",
       [tenant, nome, (input.email ?? "").trim(), telefone, endereco, bairro],
     );
     cliente = { id: Number(res.lastInsertRowid), name: nome };
+  } else if (publico) {
+    // Cliente já cadastrado: o cadastro fica como o dono deixou. O nome que
+    // veio no pedido vai para as observações quando é outro.
+    if (nome.toLowerCase() !== (cliente.name ?? "").trim().toLowerCase()) {
+      observacoes = `Nome informado no pedido: ${nome.slice(0, 80)}${observacoes ? `\n${observacoes}` : ""}`;
+    }
   } else {
     await run(
       "UPDATE clientes SET name = ?, email = COALESCE(NULLIF(?, ''), email), endereco = ?, bairro = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
@@ -171,23 +209,22 @@ export async function createBooking(
   }
 
   const hojeISO = now.toISOString().slice(0, 10);
-  const plano = await planoComSaldo(tenant, cliente.id, hojeISO);
+  const plano = publico ? null : await planoComSaldo(tenant, cliente.id, hojeISO);
   const taxaBairro = await taxaDoBairro(tenant, bairro);
   const totais = calcularTotais(resolvedItens, taxaBairro, plano?.saldo_kg ?? 0);
 
   const sinalValor = totais.total > 0 ? calcularSinal(settings.sinal_tipo, settings.sinal_valor, totais.total) : 0;
-  const pixChave = typeof env.FACIN_PIX_CHAVE === "string" ? env.FACIN_PIX_CHAVE : "";
-  const pixNome = typeof env.FACIN_PIX_NOME === "string" ? env.FACIN_PIX_NOME : "";
-  const pixCidade = typeof env.FACIN_PIX_CIDADE === "string" ? env.FACIN_PIX_CIDADE : "";
+  const pix = sinalValor > 0 ? pixDaLoja(settings, tenant, env, nomeDaLoja(tenant, settings, env)) : null;
   let sinalPix = "";
   let pixPayload = "";
-  if (sinalValor > 0 && pixChave && pixNome && pixCidade) {
-    pixPayload = buildPixPayload({ chave: pixChave, nome: pixNome, cidade: pixCidade, valor: sinalValor });
+  if (pix) {
+    pixPayload = buildPixPayload({ chave: pix.chave, nome: pix.nome, cidade: pix.cidade, valor: sinalValor });
     sinalPix = pixPayload;
   }
   const sinalStatus = sinalValor <= 0 ? "isento" : pixPayload ? "pendente" : "isento";
 
   const identifier = await nextBookingIdentifier();
+  const codigoAcesso = gerarCodigoAcesso();
   const agora = now.toISOString().replace("T", " ").slice(0, 19);
   const janelaEntrega = (input.janelaEntrega ?? input.janelaColeta).trim();
   const dataEntrega = (input.dataEntrega ?? "").trim();
@@ -196,13 +233,13 @@ export async function createBooking(
        tenant_id, identifier, cliente_id, status, origem, observacoes,
        endereco, bairro, janela_coleta, janela_entrega, data_coleta, data_entrega,
        total, taxa_bairro, peso_kg, saldo_debitado_kg, credito_origem,
-       sinal_valor, sinal_status, sinal_pix, recebido_em
-     ) VALUES (?, ?, ?, 'recebido', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       sinal_valor, sinal_status, sinal_pix, recebido_em, codigo_acesso
+     ) VALUES (?, ?, ?, 'recebido', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       tenant, identifier, cliente.id, input.origem ?? "pedido_publico",
-      (input.observacoes ?? "").trim(), endereco, bairro, janela.id, janelaEntrega,
+      observacoes, endereco, bairro, janela.id, janelaEntrega,
       input.dataColeta, dataEntrega, totais.total, taxaBairro, totais.pesoKg,
-      totais.debitKg, totais.creditoOrigem, sinalValor, sinalStatus, sinalPix, agora,
+      totais.debitKg, totais.creditoOrigem, sinalValor, sinalStatus, sinalPix, agora, codigoAcesso,
     ],
   );
   const bookingId = Number(res.lastInsertRowid);
@@ -232,7 +269,51 @@ export async function createBooking(
     sinalValor,
     sinalPix,
     pixPayload,
+    codigoAcesso,
   };
+}
+
+/**
+ * O dono aplica o plano por kg do cliente num pedido que ainda não usou o
+ * plano (ex.: pedido feito pela vitrine). Recalcula o total com o saldo
+ * atual e debita o peso. `ok: false` com o motivo quando não há o que aplicar.
+ */
+export async function usarPlanoNoPedido(
+  tenant: string, bookingId: number, now: Date = new Date(),
+): Promise<{ ok: boolean; error?: string; total?: number; saldoDebitadoKg?: number }> {
+  const pedido = await get<{ id: number; status: string; cliente_id: number; credito_origem: string; taxa_bairro: number }>(
+    "SELECT id, status, cliente_id, credito_origem, taxa_bairro FROM pedidos WHERE id = ? AND tenant_id = ?",
+    [bookingId, tenant],
+  );
+  if (!pedido) return { ok: false, error: "Pedido não encontrado." };
+  if (pedido.status === "entregue" || pedido.status === "cancelado") {
+    return { ok: false, error: "Este pedido já foi encerrado." };
+  }
+  if (pedido.credito_origem === "plano") return { ok: false, error: "Este pedido já usa o plano." };
+  const itens = await query<{ quantidade: number; preco_unitario: number; cobranca: string }>(
+    "SELECT quantidade, preco_unitario, cobranca FROM pedido_itens WHERE pedido_id = ? AND tenant_id = ?",
+    [bookingId, tenant],
+  );
+  const plano = await planoComSaldo(tenant, pedido.cliente_id, now.toISOString().slice(0, 10));
+  if (!plano) return { ok: false, error: "O cliente não tem plano com saldo." };
+  const totais = calcularTotais(itens, pedido.taxa_bairro, plano.saldo_kg);
+  if (totais.debitKg <= 0) return { ok: false, error: "Este pedido não tem serviço por kg." };
+  // Debita só se o saldo ainda cobre (dois cliques ao mesmo tempo não gastam duas vezes).
+  const debito = await run(
+    "UPDATE planos_clientes SET saldo_kg = saldo_kg - ? WHERE id = ? AND tenant_id = ? AND saldo_kg >= ?",
+    [totais.debitKg, plano.id, tenant, totais.debitKg],
+  );
+  if (!debito.changes) return { ok: false, error: "O saldo do plano mudou. Tente de novo." };
+  const marcou = await run(
+    `UPDATE pedidos SET total = ?, peso_kg = ?, saldo_debitado_kg = ?, credito_origem = ?,
+       updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND credito_origem <> 'plano'`,
+    [totais.total, totais.pesoKg, totais.debitKg, totais.creditoOrigem, bookingId, tenant],
+  );
+  if (!marcou.changes) {
+    await run("UPDATE planos_clientes SET saldo_kg = saldo_kg + ? WHERE id = ? AND tenant_id = ?", [totais.debitKg, plano.id, tenant]);
+    return { ok: false, error: "Este pedido já usa o plano." };
+  }
+  return { ok: true, total: totais.total, saldoDebitadoKg: totais.debitKg };
 }
 
 /** Cancela um pedido e devolve o peso ao saldo do plano. */
@@ -245,10 +326,12 @@ export async function cancelBooking(tenant: string, bookingId: number): Promise<
   );
   if (!booking || booking.status === "entregue" || booking.status === "cancelado") return false;
   const agora = new Date().toISOString().replace("T", " ").slice(0, 19);
-  await run(
-    "UPDATE pedidos SET status = 'cancelado', cancelado_em = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+  // Só um cancelamento passa (dois cliques ou duas abas não devolvem o peso duas vezes).
+  const cancelou = await run(
+    "UPDATE pedidos SET status = 'cancelado', cancelado_em = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status NOT IN ('entregue', 'cancelado')",
     [agora, bookingId, tenant],
   );
+  if (!cancelou.changes) return false;
   if (booking.credito_origem === "plano" && booking.saldo_debitado_kg > 0) {
     const plano = await get<{ id: number }>(
       `SELECT id FROM planos_clientes WHERE tenant_id = ? AND cliente_id = ?

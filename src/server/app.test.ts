@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { comoDono, pedidoInterno } from "./test-helpers.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -22,15 +23,15 @@ function nextSunday(): string {
 }
 
 function setup(envExtra: Record<string, unknown> = {}) {
-  const { db } = makeTestDb();
+  const { db, sqlite } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never, ...envExtra };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(await comoDono(sqlite, path, headers ?? {})) } }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { app, env, req };
+  return { app, env, req, sqlite };
 }
 
 const PEDIDO = (over: Record<string, unknown> = {}) => JSON.stringify({
@@ -71,7 +72,8 @@ test("API: pedido público cria PED-N com itens e total", async () => {
   assert.equal(body.sinal_valor, 0);
   assert.equal(body.pix_payload, "");
   assert.equal(body.credito_origem, "avulso");
-  const meus = await req("/api/public/meus-pedidos?telefone=(81) 99999-8888");
+  assert.match(String(body.codigo), /^[A-Z2-9]{8}$/);
+  const meus = await req(`/api/public/meus-pedidos?telefone=(81) 99999-8888&codigo=${body.codigo}`);
   assert.equal(meus.body.pedidos.length, 1);
   assert.equal(meus.body.pedidos[0].identifier, "PED-1");
 });
@@ -123,9 +125,9 @@ test("API: filtro por tenant_id isola os dados", async () => {
 });
 
 test("API: transições de status do pedido até entregue", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO() });
-  const id = created.body.booking.id as number;
+  const id = pedidoInterno(sqlite, created.body.identifier).id as number;
   const skip = await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "entregue", forma_pagamento: "pix" }) });
   assert.equal(skip.res.status, 400);
   const lavando = await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "lavando" }) });
@@ -156,10 +158,10 @@ test("API: coleta e entrega com janela no resumo do dia", async () => {
 });
 
 test("API: caixa do dia soma entregas pagas por forma de pagamento", async () => {
-  const { req } = setup();
+  const { req, sqlite } = setup();
   const date = nextWorkday();
   const created = await req("/api/public/pedidos", { method: "POST", body: PEDIDO({ data_coleta: date }) });
-  const id = created.body.booking.id as number;
+  const id = pedidoInterno(sqlite, created.body.identifier).id as number;
   await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "lavando" }) });
   await req(`/api/owner/pedidos/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "pronto" }) });
   const before = await req(`/api/owner/caixa?data=${isoOf(new Date())}`);
@@ -180,26 +182,15 @@ test("API: privacidade e health respondem", async () => {
   assert.equal(priv.res.status, 200);
 });
 
-test("guarda: com AUD placeholder, /api/owner/* segue em modo piloto aberto", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "PREENCHER_APOS_ACCESS",
-  });
-  const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
-  const pub = await req("/api/public/servicos");
-  assert.equal(pub.res.status, 200);
-});
-
-test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públicas seguem 200", async () => {
-  const { req } = setup({
-    CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-    CF_ACCESS_AUD: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-  });
-  const resumo = await req("/api/owner/resumo");
+test("guarda: sem token, /api/owner/* é 401 mesmo sem PIN criado; rotas públicas seguem 200", async () => {
+  const { req } = setup();
+  const semToken = { authorization: "" };
+  const resumo = await req("/api/owner/resumo", undefined, semToken);
   assert.equal(resumo.res.status, 401);
-  const caixa = await req("/api/owner/caixa");
+  const caixa = await req("/api/owner/caixa", undefined, semToken);
   assert.equal(caixa.res.status, 401);
+  const ajustes = await req("/api/settings", undefined, semToken);
+  assert.equal(ajustes.res.status, 401);
   const pub = await req("/api/public/servicos");
   assert.equal(pub.res.status, 200);
   assert.equal(pub.body.servicos.length, 10);
@@ -207,7 +198,7 @@ test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públic
   assert.equal(health.res.status, 200);
 });
 
-test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
+test("guarda: com o token do dono, as rotas do dono respondem", async () => {
   const { req } = setup();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 200);

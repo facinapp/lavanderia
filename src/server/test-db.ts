@@ -31,6 +31,21 @@ export function makeTestDb(): { db: Database; sqlite: DatabaseSync } {
     async exec(sql: string): Promise<void> {
       sqlite.exec(sql);
     },
+    async batch(stmts: Array<[string, unknown[]]>): Promise<DbRunResult[]> {
+      // Igual ao D1: uma transação, tudo ou nada.
+      sqlite.exec("BEGIN");
+      try {
+        const out = stmts.map(([sql, params]) => {
+          const info = sqlite.prepare(sql).run(...(params as never[]));
+          return { lastInsertRowid: info.lastInsertRowid, changes: info.changes };
+        });
+        sqlite.exec("COMMIT");
+        return out;
+      } catch (e) {
+        sqlite.exec("ROLLBACK");
+        throw e;
+      }
+    },
   };
   return { db, sqlite };
 }

@@ -22,7 +22,6 @@ function nextWorkdayISO(): string {
 interface PedidoResumo {
   identifier: string;
   status: string;
-  total: number;
   data_coleta: string;
   janela_coleta: string;
 }
@@ -50,6 +49,7 @@ export function Agendar() {
   const [resultado, setResultado] = useState<null | {
     identifier: string; total: number; sinal_valor: number; data_coleta: string; janela_coleta: string;
   }>(null);
+  const [codigo, setCodigo] = useState("");
   const [meusPedidos, setMeusPedidos] = useState<PedidoResumo[] | null>(null);
   const [consultando, setConsultando] = useState(false);
 
@@ -112,6 +112,7 @@ export function Agendar() {
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Erro ao criar pedido.");
+      setCodigo(body.codigo || "");
       setResultado({
         identifier: body.identifier,
         total: body.total,
@@ -131,7 +132,8 @@ export function Agendar() {
     setConsultando(true);
     try {
       if (!isValidPhoneBR(telefone)) throw new Error("Informe o telefone com DDD.");
-      const res = await fetch(`/api/public/meus-pedidos?telefone=${encodeURIComponent(telefone)}${tenantQ ? `&tenant=${tenantQ}` : ""}`);
+      if (!codigo.trim()) throw new Error("Informe o código do pedido.");
+      const res = await fetch(`/api/public/meus-pedidos?telefone=${encodeURIComponent(telefone)}&codigo=${encodeURIComponent(codigo.trim())}${tenantQ ? `&tenant=${tenantQ}` : ""}`);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Não foi possível consultar os pedidos.");
       setMeusPedidos(body.pedidos || []);
@@ -149,7 +151,7 @@ export function Agendar() {
       const res = await fetch(`/api/public/pedidos/${identifier}/cancelar${tenantParam}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ telefone }),
+        body: JSON.stringify({ telefone, codigo: codigo.trim() }),
       });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || "Não foi possível cancelar.");
@@ -176,11 +178,23 @@ export function Agendar() {
           Total {formatBRL(resultado.total)}
           {resultado.sinal_valor > 0 ? ` · sinal ${formatBRL(resultado.sinal_valor)}` : ""}.
         </p>
+        {codigo && (
+          <p style={{ color: "#4A4640", lineHeight: 1.5 }}>
+            Código do pedido: <strong class="font-mono">{codigo}</strong>. Guarde: com ele e o telefone você vê ou cancela o pedido.
+          </p>
+        )}
         <p style={{ color: "#57534C", fontSize: 14 }}>
-          A lavanderia confirma a coleta no celular. Use o telefone do pedido para ver ou cancelar.
+          A lavanderia confirma a coleta no celular. Use o código e o telefone do pedido para ver ou cancelar.
         </p>
         <div style={{ marginTop: 20 }}>
-          <label class="label">Telefone com DDD</label>
+          <label class="label">Código do pedido</label>
+          <input
+            class="field"
+            value={codigo}
+            onInput={(e) => setCodigo((e.target as HTMLInputElement).value.toUpperCase())}
+            placeholder="Ex.: K7Q2XMRA"
+          />
+          <label class="label" style={{ marginTop: 12 }}>Telefone com DDD</label>
           <input
             class="field"
             value={telefone}
@@ -188,7 +202,7 @@ export function Agendar() {
             placeholder="(81) 99999-0000"
           />
           <button class="btn-primary" style={{ marginTop: 12 }} disabled={consultando} onClick={consultarPedidos}>
-            {consultando ? "Consultando..." : "Ver meus pedidos"}
+            {consultando ? "Consultando..." : "Ver meu pedido"}
           </button>
         </div>
         {erro && (
@@ -198,12 +212,12 @@ export function Agendar() {
         )}
         {meusPedidos && (
           <div style={{ marginTop: 16 }}>
-            {meusPedidos.length === 0 && <p style={{ color: "#57534C" }}>Nenhum pedido neste telefone.</p>}
+            {meusPedidos.length === 0 && <p style={{ color: "#57534C" }}>Nenhum pedido com este código e telefone.</p>}
             {meusPedidos.map((p) => (
               <div key={p.identifier} class="card" style={{ marginBottom: 10 }}>
                 <p style={{ margin: 0, fontWeight: 600 }}>{p.identifier} · {p.status}</p>
                 <p style={{ margin: "4px 0 0", fontSize: 14, color: "#4A4640" }}>
-                  Coleta {formatISODateBR(p.data_coleta)} · {formatBRL(p.total)}
+                  Coleta {formatISODateBR(p.data_coleta)} · {p.janela_coleta}
                 </p>
                 {p.status === "recebido" && (
                   <button class="btn-secondary" style={{ height: 40, marginTop: 8 }} onClick={() => cancelarPedido(p.identifier)}>

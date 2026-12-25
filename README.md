@@ -330,3 +330,30 @@ confere o plano e libera o pago.
   Studio do thelinkpays, em Apps, e aparece uma vez só.
 - Sem a chave, o app segue como antes (ativação manual pelo suporte).
 - Publicação: cada merge no branch principal publica pelo Workers Builds.
+
+## Segurança
+
+O que o app garante, para que uma lavanderia que se cadastra nunca alcance os dados de outra:
+
+- **Painel só com token da própria lavanderia.** Toda rota do dono exige o token assinado com o segredo da lavanderia (`owner_auth.jwt_secret`) e com a lavanderia do pedido no token. Não existe modo piloto aberto, Cloudflare Access nem PIN/segredo global (`FACIN_OWNER_PIN`, `FACIN_JWT_SECRET`, `CF_ACCESS_*` foram removidos).
+- **PIN.** PIN novo tem 6 a 8 dígitos (os antigos de 4 continuam entrando até a dona trocar). `/api/owner/setup` sem login só cria o primeiro PIN do piloto (`default`) numa instalação nova, e só pelo suporte (header `x-facin-suporte` com `FACIN_SUPORTE_TOKEN`); sem o segredo, 404. Uma lavanderia cadastrada cria ou troca o PIN em Ajustes › PIN do painel (`PUT /api/owner/pin`), confirmando com a senha da conta ou o PIN atual: o token sozinho não basta. Depois da troca os tokens antigos param de valer.
+- **Login com Google** confere o ID token no Google (`aud`, `iss`, `exp`, e-mail verificado). Sem `GOOGLE_CLIENT_ID`, a rota responde 503. O Google só entra numa conta pelo `google_sub` E com o e-mail conferido igual ao da conta (um id plantado pelo código antigo não vale): se não confere, ou se o e-mail já tem conta de senha, a resposta é 409, nunca liga pelo e-mail.
+- **Sem enumeração por e-mail.** `/api/auth/tenants` (que devolvia ou criava a lavanderia de qualquer e-mail) e `/api/auth/access/*` saíram.
+- **Limite de tentativas** (`core/limite.ts`, `tentar`: conta antes de conferir, numa instrução só, então rajada em paralelo não passa; cada bloqueio seguido dobra, até 24 h): PIN e senha bloqueiam depois de 5 tentativas por lavanderia/e-mail ou 20 por IP em 15 minutos, e também 20 por dia por lavanderia/e-mail e 100 por dia por IP; cadastro (e-mail ou Google), no máximo 5 por IP por hora; rota do suporte, 20 por IP. PIN e senha usam PBKDF2 (o hash antigo é refeito no próximo login certo).
+- **Plano pago** só vem do thelinkpays ou do suporte; o dono não marca o pago pelo painel.
+- **Isolamento**: todo id que chega no pedido é conferido na lavanderia do pedido, e todo JOIN entre tabelas de lavanderia compara o `tenant_id`.
+- **Rotas públicas**: lavanderia que não existe responde 404 sem criar nada. Pedir coleta: 30 por hora por IP em cada lavanderia, contados só depois de o pedido passar na validação, no máximo 20 serviços e 100 por serviço. A resposta do pedido não traz nada do cadastro do cliente (nem o nome de quem já é cliente com aquele telefone). Consultar e cancelar exigem o código aleatório do pedido (mostrado ao criar) E o telefone, 20 por 15 minutos por IP em cada lavanderia; só o telefone não lista nada. Pedido antigo, sem código, não se consulta pela vitrine (a resposta manda falar com a lavanderia). A resposta é só número, datas, janelas e status: nunca endereço, nome, telefone, observações ou valores.
+- **Pedido da vitrine com telefone de cliente**: não reescreve o cadastro do cliente (o nome informado vai para as observações do pedido) e não gasta o plano por kg dele. A dona aplica o plano no pedido pelo botão "Usar plano do cliente" (`POST /api/owner/pedidos/:id/usar-plano`).
+- **Pix por lavanderia**: cada lavanderia cadastra a própria chave em Ajustes. `FACIN_PIX_*` e `FACIN_SHOP_NAME` do Worker só valem para o piloto `default`.
+- **Número do pedido** (`PED-N`) vem de um contador único e atômico, sem repetir.
+- **Troca de endereço** uma vez só, antes do plano pago, levando todas as tabelas da lavanderia. O endereço novo precisa estar livre em TODAS as tabelas (`tenants`, `owner_auth`, contas, ajustes, clientes, pedidos...): em uso, 409, sem apagar nada. O cadastro também nunca pega um endereço em uso (vai para `-2`, `-3`...) nem endereços reservados (`admin`, `api`, `suporte`...). O endereço antigo fica reservado para sempre (`slugs_antigos`): ninguém se cadastra nem troca para ele, e a vitrine nele responde 404. A troca é uma transação só (D1 `batch`): duas trocas em paralelo não partem a lavanderia.
+- **Corridas**: cadastro (conta, endereço e acesso numa transação), cancelar e entregar pedido (condicionais ao status: o plano volta uma vez só) e "Usar plano do cliente" (débito condicional ao saldo).
+- **Conta no thelinkpays** é `tenants.conta_id` (aleatória no cadastro), não o endereço: quem pega um endereço que outra lavanderia largou não herda a assinatura dela.
+
+Bancos que já existem precisam da migração `migrations/0002_seguranca.sql` antes do deploy:
+
+```sh
+npx wrangler d1 migrations apply db-lavanderia --remote
+```
+
+O núcleo comum (`src/server/core/`) é igual nos apps facin; não edite aqui (veja `src/server/core/README.md`).

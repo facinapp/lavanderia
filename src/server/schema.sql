@@ -20,6 +20,11 @@ CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   whatsapp TEXT NOT NULL DEFAULT '',
+  -- Troca de endereço: uma vez só, antes do plano pago.
+  slug_trocado_em TEXT NOT NULL DEFAULT '',
+  -- Conta no thelinkpays: aleatória no cadastro, não o slug (troca de
+  -- endereço não passa a assinatura para quem pegar o endereço antigo).
+  conta_id TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS tenant_contas (
@@ -53,6 +58,10 @@ CREATE TABLE IF NOT EXISTS configuracoes (
   sinal_tipo TEXT NOT NULL DEFAULT 'nenhum',
   sinal_valor REAL NOT NULL DEFAULT 0,
   janelas_coleta TEXT NOT NULL DEFAULT '[]',
+  -- Pix da própria lavanderia (sem chave, o pedido não mostra Pix).
+  pix_chave TEXT NOT NULL DEFAULT '',
+  pix_nome TEXT NOT NULL DEFAULT '',
+  pix_cidade TEXT NOT NULL DEFAULT '',
   updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_configuracoes_tenant ON configuracoes(tenant_id);
@@ -144,6 +153,8 @@ CREATE TABLE IF NOT EXISTS pedidos (
   pronto_em TEXT DEFAULT '',
   entregue_em TEXT DEFAULT '',
   cancelado_em TEXT DEFAULT '',
+  -- Código aleatório do pedido público: com o telefone, consulta e cancela.
+  codigo_acesso TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
@@ -229,3 +240,19 @@ CREATE TABLE IF NOT EXISTS facin_uso_registros (
   PRIMARY KEY (tenant_id, metrica, registro_id)
 );
 CREATE INDEX IF NOT EXISTS idx_facin_uso_registros_mes ON facin_uso_registros(tenant_id, metrica, mes);
+-- Limite de tentativas de login e cadastro (core/limite.ts).
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
+);
+-- Endereços que uma lavanderia largou ao trocar: ficam reservados para
+-- sempre (links, QR e cartões antigos apontam para eles), nunca vão para
+-- outro cadastro. `tenant_id` é o endereço novo.
+CREATE TABLE IF NOT EXISTS slugs_antigos (
+  slug TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  criado_em TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pedidos_codigo_acesso ON pedidos(tenant_id, codigo_acesso);

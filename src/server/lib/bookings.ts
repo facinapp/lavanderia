@@ -85,7 +85,7 @@ export function canTransition(from: string, to: string): boolean {
 const BOOKING_SELECT = `
   SELECT b.*, c.name as cliente_name, c.phone as cliente_phone
   FROM pedidos b
-  LEFT JOIN clientes c ON c.id = b.cliente_id
+  LEFT JOIN clientes c ON c.id = b.cliente_id AND c.tenant_id = b.tenant_id
 `;
 
 export async function getBooking(tenant: string, id: number): Promise<BookingRow | null> {
@@ -127,7 +127,7 @@ export async function listPedidoItens(tenant: string, pedidoId: number): Promise
   return query<PedidoItemRow>(
     `SELECT pi.*, s.name as servico_name
      FROM pedido_itens pi
-     LEFT JOIN servicos s ON s.id = pi.servico_id
+     LEFT JOIN servicos s ON s.id = pi.servico_id AND s.tenant_id = pi.tenant_id
      WHERE pi.tenant_id = ? AND pi.pedido_id = ?
      ORDER BY pi.id`,
     [tenant, pedidoId],
@@ -154,7 +154,7 @@ export async function caixaDoDia(tenant: string, dateISO: string): Promise<Caixa
   const planos = await query<{ total: number; forma_pagamento: string }>(
     `SELECT p.preco as total, pc.forma_pagamento
      FROM planos_clientes pc
-     JOIN planos p ON p.id = pc.plano_id
+     JOIN planos p ON p.id = pc.plano_id AND p.tenant_id = pc.tenant_id
      WHERE pc.tenant_id = ? AND pc.comprado_em = ?`,
     [tenant, dateISO],
   );

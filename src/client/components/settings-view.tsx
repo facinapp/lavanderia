@@ -1,6 +1,6 @@
-/** Ajustes da lavanderia — horários, janelas, lembretes e sinal. */
+/** Ajustes da lavanderia — horários, janelas, lembretes, sinal e Pix. */
 import { useEffect, useState } from "preact/hooks";
-import { api } from "../api";
+import { api, setToken, getTenant } from "../api";
 import { ScreenTitle, Card, SkeletonList, ErrorRetry, BannerOk, BannerErro, TouchButton } from "./ui";
 
 interface DiaHorario {
@@ -28,6 +28,9 @@ interface Settings {
   sinal_tipo: string;
   sinal_valor: number;
   janelas_coleta: JanelaColeta[];
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
   dias_semana: string[];
 }
 
@@ -40,6 +43,9 @@ export function SettingsView() {
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
   const [novaJanela, setNovaJanela] = useState({ label: "", inicio: "08:00", fim: "12:00" });
+  const [pinForm, setPinForm] = useState({ pin: "", confirmacao: "" });
+  const [pinMsg, setPinMsg] = useState({ ok: "", erro: "" });
+  const [salvandoPin, setSalvandoPin] = useState(false);
 
   async function carregar() {
     setErro("");
@@ -71,6 +77,32 @@ export function SettingsView() {
       setErro((e as Error).message);
     } finally {
       setSalvando(false);
+    }
+  }
+
+  // PIN do painel: criar ou trocar pede a senha da conta ou o PIN atual
+  // (o token sozinho não basta). Depois da troca, as outras sessões saem.
+  async function salvarPin() {
+    setPinMsg({ ok: "", erro: "" });
+    if (!/^\d{6,8}$/.test(pinForm.pin)) {
+      setPinMsg({ ok: "", erro: "O PIN novo precisa de 6 a 8 dígitos." });
+      return;
+    }
+    setSalvandoPin(true);
+    try {
+      const conf = pinForm.confirmacao;
+      const d = await api<{ token: string; tenant: string }>("PUT", "/api/owner/pin", {
+        pin: pinForm.pin,
+        senha: conf,
+        pin_atual: /^\d{4,8}$/.test(conf) ? conf : undefined,
+      });
+      setToken(d.token, d.tenant || getTenant() || undefined);
+      setPinForm({ pin: "", confirmacao: "" });
+      setPinMsg({ ok: "PIN salvo. As outras sessões do painel precisam entrar de novo.", erro: "" });
+    } catch (e) {
+      setPinMsg({ ok: "", erro: (e as Error).message });
+    } finally {
+      setSalvandoPin(false);
     }
   }
 
@@ -254,8 +286,59 @@ export function SettingsView() {
         </div>
       )}
 
+      <h2 style={{ fontSize: 17, margin: "24px 0 12px" }}>Pix da lavanderia</h2>
+      <p style={{ margin: "0 0 12px", color: "var(--color-text-muted)", fontSize: 14 }}>
+        O sinal cai nesta chave. Sem chave, o pedido não mostra Pix.
+      </p>
+      <label class="label" htmlFor="cfg-pix-chave">Chave Pix (CPF/CNPJ só números, celular com +55, e-mail ou chave aleatória)</label>
+      <input
+        id="cfg-pix-chave" class="field" autoComplete="off" maxLength={77}
+        value={settings.pix_chave ?? ""}
+        onInput={(e) => setSettings({ ...settings, pix_chave: (e.target as HTMLInputElement).value })}
+      />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pix-nome">Nome de quem recebe</label>
+        <input
+          id="cfg-pix-nome" class="field" maxLength={25}
+          value={settings.pix_nome ?? ""}
+          onInput={(e) => setSettings({ ...settings, pix_nome: (e.target as HTMLInputElement).value })}
+        />
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pix-cidade">Cidade</label>
+        <input
+          id="cfg-pix-cidade" class="field" maxLength={15}
+          value={settings.pix_cidade ?? ""}
+          onInput={(e) => setSettings({ ...settings, pix_cidade: (e.target as HTMLInputElement).value })}
+        />
+      </div>
+
       <TouchButton variant="primary" style={{ marginTop: 24 }} disabled={salvando} onClick={salvar}>
         {salvando ? "Salvando..." : "Salvar configurações"}
+      </TouchButton>
+
+      <h2 style={{ fontSize: 17, margin: "32px 0 12px" }}>PIN do painel</h2>
+      <p style={{ margin: "0 0 12px", color: "var(--color-text-muted)", fontSize: 14 }}>
+        Crie ou troque o PIN de entrada rápida. Confirme com a senha da conta ou com o PIN atual.
+      </p>
+      {pinMsg.ok && <BannerOk>{pinMsg.ok}</BannerOk>}
+      {pinMsg.erro && <BannerErro>{pinMsg.erro}</BannerErro>}
+      <label class="label" htmlFor="cfg-pin-conf">Senha da conta ou PIN atual</label>
+      <input
+        id="cfg-pin-conf" class="field" type="password" autoComplete="current-password"
+        value={pinForm.confirmacao}
+        onInput={(e) => setPinForm({ ...pinForm, confirmacao: (e.target as HTMLInputElement).value })}
+      />
+      <div style={{ marginTop: 12 }}>
+        <label class="label" htmlFor="cfg-pin-novo">PIN novo (6 a 8 dígitos)</label>
+        <input
+          id="cfg-pin-novo" class="field" type="password" inputMode="numeric" autoComplete="new-password" maxLength={8}
+          value={pinForm.pin}
+          onInput={(e) => setPinForm({ ...pinForm, pin: (e.target as HTMLInputElement).value.replace(/\D/g, "") })}
+        />
+      </div>
+      <TouchButton variant="secondary" style={{ marginTop: 16 }} disabled={salvandoPin} onClick={salvarPin}>
+        {salvandoPin ? "Salvando..." : "Salvar PIN"}
       </TouchButton>
     </div>
   );

@@ -1,7 +1,11 @@
 /**
  * Ligação com o thelinkpays: é lá que o plano pago deste app é vendido.
  *
- *  - A conta (account) no thelinkpays é o `tenant_id`. Nunca o e-mail.
+ *  - A conta (account) no thelinkpays é o `tenants.conta_id` da lavanderia:
+ *    aleatório para quem se cadastra, e igual ao tenant_id antigo para as
+ *    lavanderias que já existiam (migração 0002). Não é o slug: quem pega o
+ *    endereço que outra lavanderia largou não herda a assinatura dela.
+ *    Nunca o e-mail. Sem linha em `tenants` (piloto `default`), o tenant_id.
  *  - Quem decide o que o grátis libera continua sendo o plano local
  *    (tabela facin_plano_tenant). Este arquivo só sincroniza a linha do tenant:
  *      pago no thelinkpays  -> plano 'pago', origem 'thelinkpays';
@@ -15,7 +19,7 @@
  * pedido, antes das rotas.
  */
 import { get, run } from "../db.ts";
-import { createThelinkpays, type Thelinkpays, type ThelinkpaysPlan } from "./thelinkpays-sdk.ts";
+import { createThelinkpays, type Thelinkpays, type ThelinkpaysPlan } from "../core/thelinkpays-sdk.ts";
 
 const TABELA = "facin_plano_tenant";
 
@@ -41,11 +45,19 @@ export function thelinkpaysLigado(): boolean {
   return cliente !== null;
 }
 
+/** Conta do tenant no thelinkpays (ver o topo do arquivo). */
+export async function contaThelinkpays(tenant: string): Promise<string> {
+  const row = await get<{ conta_id: string }>(
+    "SELECT conta_id FROM tenants WHERE tenant_id = ?", [tenant],
+  ).catch(() => null);
+  return row?.conta_id || tenant;
+}
+
 /** Plano do tenant no thelinkpays, ou null quando desligado ou fora do ar. */
 export async function planoThelinkpays(tenant: string): Promise<ThelinkpaysPlan | null> {
   if (!cliente) return null;
   try {
-    return await cliente.plan(tenant);
+    return await cliente.plan(await contaThelinkpays(tenant));
   } catch (err) {
     const e = err as { status?: number; code?: string; message?: string };
     console.error("thelinkpays: plano indisponível", e.status ?? 0, e.code ?? "", e.message ?? "");
@@ -74,7 +86,7 @@ async function linhaLocal(tenant: string): Promise<{ plano: string; origem: stri
  * `atualizar` ignora a resposta guardada (volta do pagamento).
  */
 export async function sincronizarPlano(tenant: string, atualizar = false): Promise<SincronizacaoPlano> {
-  if (atualizar) cliente?.refresh(tenant);
+  if (atualizar && cliente) cliente.refresh(await contaThelinkpays(tenant));
   const remoto = await planoThelinkpays(tenant);
   try {
     if (remoto?.plan === "paid") {
@@ -106,5 +118,5 @@ export async function sincronizarPlano(tenant: string, atualizar = false): Promi
 /** Link de uso único (30 min) para o tenant assinar o plano pago. */
 export async function linkDeUpgrade(tenant: string, returnUrl: string): Promise<string | null> {
   if (!cliente) return null;
-  return cliente.upgradeUrl(tenant, returnUrl);
+  return cliente.upgradeUrl(await contaThelinkpays(tenant), returnUrl);
 }
